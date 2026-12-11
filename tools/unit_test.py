@@ -22,7 +22,7 @@ def main():
         env["XFSP_FS_TESTS"] = "off"
         print("NOT RUN here: the file system tests (need XFS with prjquota). "
               "They run with tools/cluster_fs_test.py and tools/loop_xfs_test.py.")
-    p = subprocess.run(["go", "test", "-json", "-buildvcs=false", "./..."], cwd=ROOT, env=env,
+    p = subprocess.run(["go", "test", "-race", "-json", "-buildvcs=false", "./..."], cwd=ROOT, env=env,
                        capture_output=True, text=True)
     suite = junit.go_test_to_junit(p.stdout.splitlines(), "unit")
     out = ROOT / "results" / "unit.xml"

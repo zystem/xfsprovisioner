@@ -7,10 +7,12 @@ exit code is the verdict and the XML is read as well.
 
 | Test | Command | Needs | Result file |
 |---|---|---|---|
-| Unit tests | `tools/unit_test.py` | Go | `results/unit.xml` |
+| Code checks (gofmt, `go vet`, staticcheck, govulncheck) | `tools/code_checks.py` | Go, a network the first time | `results/code_checks.xml` |
+| Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
 | End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 13 minutes (the real 10 minute `orphanTTL`) | `results/cluster_e2e.xml` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
+| All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
 | Docs tests | `tools/doc_test.py` | Go, Helm | `results/doc_tests.xml` |
 
 The file system tests are never skipped by themselves: without `XFSP_TEST_BASE` they

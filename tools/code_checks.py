@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Static checks of the Go code; writes results/code_checks.xml (JUnit).
+
+Each check is one test case: gofmt, go vet, staticcheck, govulncheck. A check
+that finds something fails; the exit code is 1 when any fails. The tool
+versions are pinned here, so a change of a tool is a change of this file.
+
+    python3 tools/code_checks.py
+"""
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import junit  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@2026.1"
+GOVULNCHECK = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
+
+# name, argument list, whether any output at all is a failure
+CHECKS = [
+    ("gofmt", ["gofmt", "-l", "cmd", "internal"], True),
+    ("go vet", ["go", "vet", "-buildvcs=false", "./..."], False),
+    ("staticcheck", ["go", "run", STATICCHECK, "./..."], False),
+    ("govulncheck", ["go", "run", GOVULNCHECK, "./..."], False),
+]
+
+
+def main():
+    env = dict(os.environ, GOFLAGS="-mod=mod")
+    suite = ET.Element("testsuite", name="code_checks")
+    failed = 0
+    for name, cmd, output_fails in CHECKS:
+        t0 = time.time()
+        p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+        text = (p.stdout + p.stderr).strip()
+        tc = ET.SubElement(suite, "testcase", classname="code_checks", name=name,
+                           time=f"{time.time() - t0:.1f}")
+        bad = p.returncode != 0 or (output_fails and p.stdout.strip() != "")
+        if bad:
+            failed += 1
+            ET.SubElement(tc, "failure", message=f"{name} found problems").text = text
+            print(f"FAIL {name}\n{text[-3000:]}")
+        else:
+            print(f"PASS {name}")
+    suite.set("tests", str(len(CHECKS)))
+    suite.set("failures", str(failed))
+    out = ROOT / "results" / "code_checks.xml"
+    junit.write_junit(out, [suite])
+    tests, fails = junit.check_junit(out, expect_min_tests=len(CHECKS))
+    print(f"{tests} checks, {fails} failed")
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()
