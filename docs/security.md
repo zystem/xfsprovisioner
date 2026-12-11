@@ -46,8 +46,9 @@ The claim: *a volume is created inside the base directory with a kernel-enforced
 2. **Creation stays inside the base.** All paths are resolved through `os.Root` (Go 1.24+ traversal-safe), names come from `DirName`, and tests cover bad names.
 3. **Removal is owner-checked.** `Remove` needs the marker to equal the PV UID, refuses the probe project, and refuses to lift a limit that another directory still uses; tests `TestRemoveRefusesWrongOwnerAndNoMarker` and the orphan tests in `internal/agent`.
 4. **Cleanup cannot act on stale data.** The agent re-lists PVs from the API server before removal (`TestOrphanIsKeptWhenTheAPIServerStillHasThePV`).
-5. **Known gaps.** No static analyser other than `go vet`, no fuzz tests, no coverage threshold, no sanitizer or race run in CI, no signed releases yet ([security-policies.md](security-policies.md)).
+5. **Checks on every change.** `tools/code_checks.py` runs gofmt, `go vet`, staticcheck and govulncheck; the tests run under the race detector; the file system tests run on a loop XFS and the statement coverage of `internal/` must be at least 80%.
+6. **Known gaps.** No fuzz tests, no signed releases yet ([security-policies.md](security-policies.md)).
 
 ## Dependencies
 
-Go modules pinned in `go.mod`/`go.sum` (Kubernetes client libraries, `golang.org/x/sys`, `prometheus/client_golang`) and the `golang:1.26.0` build image. The final images are `FROM scratch` with one static binary. Dependabot opens weekly pull requests for the Go modules and the workflow actions.
+Go modules pinned in `go.mod`/`go.sum` (Kubernetes client libraries, `golang.org/x/sys`, `prometheus/client_golang`) and the `golang:1.26.12` build image. The final images are `FROM scratch` with one static binary. Dependabot opens weekly pull requests for the Go modules and the workflow actions.

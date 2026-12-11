@@ -17,13 +17,15 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./...
+      - run: python3 tools/code_checks.py
       - run: python3 tools/unit_test.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: unit-results
-          path: results/unit.xml
+          path: |
+            results/unit.xml
+            results/code_checks.xml
 
   loop-xfs:
     # The file system tests on a loop-device XFS with project quota. If the
@@ -36,12 +38,14 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get install --yes --no-install-recommends xfsprogs
-      - run: sudo env "PATH=$PATH" "HOME=$HOME" python3 tools/loop_xfs_test.py
+      - run: sudo env "PATH=$PATH" "HOME=$HOME" python3 tools/loop_xfs_test.py --full
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: loop-xfs-results
-          path: results/loop_volume.xml
+          path: |
+            results/loop_full.xml
+            results/cover.out
 
   docs:
     runs-on: ubuntu-24.04

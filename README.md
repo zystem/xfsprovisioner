@@ -1,5 +1,7 @@
 # xfsprovisioner
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18022/badge)](https://www.bestpractices.dev/projects/18022)
+
 Node-local volumes with a hard size limit, for Kubernetes on Talos Linux. A
 PersistentVolumeClaim becomes a directory on the node's XFS volume with an XFS
 project quota. There is no CSI driver and no data moves between nodes.

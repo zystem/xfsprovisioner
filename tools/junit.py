@@ -54,3 +54,22 @@ def check_junit(path, expect_min_tests=1):
     if tests < expect_min_tests:
         raise RuntimeError(f"{path}: only {tests} tests")
     return tests, fails
+
+
+def coverage_percent(profile):
+    """Statement coverage of a Go cover profile: covered statements over all.
+
+    A block that appears several times (one run per package) counts once and is
+    covered when any line of it has a count above zero.
+    """
+    blocks = {}
+    with open(profile, encoding="utf-8") as f:
+        next(f)  # the "mode:" line
+        for line in f:
+            where, stmts, count = line.rsplit(" ", 2)
+            n, c = int(stmts), int(count)
+            old = blocks.get(where, (n, 0))
+            blocks[where] = (n, max(old[1], c))
+    total = sum(n for n, _ in blocks.values())
+    covered = sum(n for n, c in blocks.values() if c > 0)
+    return 100.0 * covered / total if total else 0.0
