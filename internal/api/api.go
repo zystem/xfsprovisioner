@@ -1,0 +1,43 @@
+// Package api holds the names that the provisioner and the agent share.
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+)
+
+// Group is the API group of the labels and annotations. It is a placeholder
+// until the owner picks a real domain.
+const Group = "xfsprovisioner.example"
+
+const (
+	// ProvisionerName is the value of StorageClass.provisioner.
+	ProvisionerName = Group + "/node-local"
+
+	// LabelReady is the node label: "true" when the node can give out volumes.
+	LabelReady = Group + "/ready"
+
+	// AnnSize is the annotation of a PVC (the size the owner wants) and of a PV
+	// (the size at provisioning), a Kubernetes quantity or a number of bytes.
+	AnnSize = Group + "/size"
+
+	// AnnAckPrefix starts the PV annotation that an agent writes when its
+	// directory exists: "ack.<group>/<node>" = applied limit in bytes.
+	AnnAckPrefix = "ack." + Group + "/"
+
+	// AnnProvisionedBy is the standard annotation that marks a PV as made by
+	// an external provisioner.
+	AnnProvisionedBy = "pv.kubernetes.io/provisioned-by"
+)
+
+// AckKey returns the PV annotation key of a node. An annotation name may have
+// at most 63 characters after the slash, so a long node name is cut and a hash
+// of the whole name is added.
+func AckKey(node string) string {
+	if len(node) <= 63 {
+		return AnnAckPrefix + node
+	}
+	h := sha256.Sum256([]byte(node))
+	return AnnAckPrefix + strings.TrimRight(node[:50], "-.") + "-" + hex.EncodeToString(h[:6])
+}

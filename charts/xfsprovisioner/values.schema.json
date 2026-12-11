@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["agent", "storageClass"],
+  "properties": {
+    "agent": {
+      "type": "object",
+      "required": ["hostPath"],
+      "properties": {
+        "hostPath": {"type": "string", "pattern": "^/[^ ]+$", "description": "Absolute path of the XFS mount on the node"},
+        "interval": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+        "minFreePercent": {"type": "number", "minimum": 0, "maximum": 100}
+      }
+    },
+    "storageClass": {
+      "type": "object",
+      "required": ["parameters"],
+      "properties": {
+        "parameters": {
+          "type": "object",
+          "required": ["basePath"],
+          "properties": {"basePath": {"type": "string", "pattern": "^/[^ ]+$"}}
+        }
+      }
+    },
+    "provisioner": {"type": "object", "properties": {"replicas": {"type": "integer", "minimum": 1}}}
+  }
+}

@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "xfsp.name" . }}-agent
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "xfsp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  selector:
+    matchLabels: {{- include "xfsp.selector" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1}
+  template:
+    metadata:
+      labels: {{- include "xfsp.selector" . | nindent 8 }}
+        app.kubernetes.io/component: agent
+      {{- with .Values.agent.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "xfsp.name" . }}-agent
+      priorityClassName: {{ .Values.agent.priorityClassName }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: "{{ .Values.image.registry }}/xfsprovisioner-agent:{{ include "xfsp.tag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --storage-class={{ .Values.storageClass.name }}
+            - --expected-mountpoint={{ .Values.agent.hostPath }}
+            - --interval={{ .Values.agent.interval }}
+            - --min-free-percent={{ .Values.agent.minFreePercent }}
+            - --metrics-addr=:{{ .Values.metrics.port }}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          ports:
+            - {name: metrics, containerPort: {{ .Values.metrics.port }}}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+          securityContext:
+            privileged: {{ .Values.agent.privileged }}
+          volumeMounts:
+            - name: volume
+              mountPath: {{ .Values.agent.hostPath }}
+              mountPropagation: HostToContainer
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+      volumes:
+        - name: volume
+          hostPath: {path: {{ .Values.agent.hostPath }}, type: Directory}
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

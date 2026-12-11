@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""End-to-end test of the provisioner and the agents on a real cluster.
+
+Runs the two programs from privileged busybox pods (their binaries are copied
+in with kubectl cp, so no image or registry is needed), on the XFS user volume
+`logs` of each worker. Everything it makes is removed at the end, also after a
+failure. Results are written as JUnit XML.
+
+    tools/cluster_e2e.py --context admin@home --workers talos-worker-1,talos-worker-2,talos-worker-3
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NS = "xfsp-e2e"
+CLASS = "xfsp-e2e"
+GROUP = "xfsprovisioner.example"
+BASE = "/var/mnt/logs/e2e"
+MOUNT = "/var/mnt/logs"
+MIB = 1 << 20
+
+
+def run(cmd, **kw):
+    """Run a program with an argument list, never through a shell."""
+    return subprocess.run(cmd, check=False, text=True, **kw)
+
+
+class Cluster:
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def kc(self, *args, input=None, check=True):
+        r = run(["kubectl", "--context", self.ctx, *args], input=input, capture_output=True)
+        if check and r.returncode != 0:
+            raise RuntimeError(f"kubectl {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
+        return r
+
+    def apply(self, *objs):
+        for o in objs:
+            self.kc("apply", "-f", "-", input=json.dumps(o))
+
+    def get(self, *args):
+        return json.loads(self.kc("get", *args, "-o", "json").stdout)
+
+    def wait_for(self, what, fn, timeout=90, every=1.0):
+        end = time.time() + timeout
+        last = None
+        while time.time() < end:
+            try:
+                last = fn()
+                if last:
+                    return last
+            except Exception as e:  # keep trying until the time is up
+                last = e
+            time.sleep(every)
+        raise AssertionError(f"timeout waiting for {what} (last: {last})")
+
+
+def build(outdir):
+    env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64", "GOFLAGS": "-mod=mod"}
+    for name in ("agent", "provisioner"):
+        r = run(["go", "build", "-buildvcs=false", "-o", str(outdir / name), f"./cmd/{name}"],
+                cwd=ROOT, env=env, capture_output=True)
+        if r.returncode != 0:
+            sys.exit(f"build of {name} failed:\n{r.stderr}")
+
+
+def pod(name, node=None, privileged=False, host_mount=False, command=None, extra=None):
+    spec = {"restartPolicy": "Never", "serviceAccountName": "xfsp",
+            "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "3600"]}]}
+    if node:
+        spec["nodeName"] = node
+    c = spec["containers"][0]
+    if privileged:
+        c["securityContext"] = {"privileged": True}
+    if host_mount:
+        c["volumeMounts"] = [{"name": "h", "mountPath": MOUNT, "mountPropagation": "HostToContainer"}]
+        spec["volumes"] = [{"name": "h", "hostPath": {"path": MOUNT, "type": "Directory"}}]
+    if extra:
+        extra(spec)
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NS}, "spec": spec}
+
+
+def app_pod(name, pvc, command, node=None):
+    def vol(spec):
+        spec["volumes"] = [{"name": "d", "persistentVolumeClaim": {"claimName": pvc}}]
+        spec["containers"][0]["volumeMounts"] = [{"name": "d", "mountPath": "/d"}]
+        spec.pop("serviceAccountName", None)
+        if node:
+            spec["nodeSelector"] = {"kubernetes.io/hostname": node}
+    return pod(name, command=command, extra=vol)
+
+
+class Report:
+    def __init__(self):
+        self.cases = []
+
+    def case(self, name, fn):
+        t0 = time.time()
+        try:
+            fn()
+            self.cases.append((name, time.time() - t0, None))
+            print(f"PASS {name}")
+        except Exception as e:  # a failed step is a failed test case
+            self.cases.append((name, time.time() - t0, f"{type(e).__name__}: {e}"))
+            print(f"FAIL {name}: {e}")
+
+    def write(self, path):
+        suite = ET.Element("testsuite", name="cluster_e2e", tests=str(len(self.cases)),
+                           failures=str(sum(1 for c in self.cases if c[2])))
+        for n, d, err in self.cases:
+            tc = ET.SubElement(suite, "testcase", classname="cluster_e2e", name=n, time=f"{d:.2f}")
+            if err:
+                ET.SubElement(tc, "failure", message=err[:200]).text = err
+        root = ET.Element("testsuites")
+        root.append(suite)
+        ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+    @property
+    def failed(self):
+        return any(c[2] for c in self.cases)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--context", required=True)
+    ap.add_argument("--workers", required=True, help="comma separated node names, each with the logs volume")
+    ap.add_argument("--results", default=str(ROOT / "results"))
+    a = ap.parse_args()
+    nodes = a.workers.split(",")
+    k = Cluster(a.context)
+    rep = Report()
+    procs = []
+    results = pathlib.Path(a.results)
+    results.mkdir(parents=True, exist_ok=True)
+    state = {}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        build(tmp)
+        try:
+            setup(k, nodes, tmp, procs, rep)
+            scenarios(k, nodes, rep, state)
+        finally:
+            teardown(k, nodes, procs)
+    rep.write(results / "cluster_e2e.xml")
+    print(f"{len(rep.cases)} cases, {sum(1 for c in rep.cases if c[2])} failed")
+    sys.exit(1 if rep.failed else 0)
+
+
+def setup(k, nodes, tmp, procs, rep):
+    k.apply(
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NS, "labels": {
+            "pod-security.kubernetes.io/enforce": "privileged"}}},
+        {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "xfsp", "namespace": NS}},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": NS},
+         "rules": [
+             {"apiGroups": [""], "resources": ["persistentvolumes"], "verbs": ["get", "list", "watch", "create", "delete", "patch", "update"]},
+             {"apiGroups": [""], "resources": ["persistentvolumeclaims"], "verbs": ["get", "list", "watch"]},
+             {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
+             {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list", "watch", "patch"]},
+             {"apiGroups": [""], "resources": ["events"], "verbs": ["create", "patch"]},
+             {"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"], "verbs": ["get", "list", "watch"]},
+             {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["get", "list", "watch", "create", "update"]},
+         ]},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": {"name": NS},
+         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": NS},
+         "subjects": [{"kind": "ServiceAccount", "name": "xfsp", "namespace": NS}]},
+        {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": CLASS},
+         "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "Immediate", "reclaimPolicy": "Delete",
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
+    )
+    for n in nodes:
+        k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True))
+    k.apply(pod("provisioner", node=nodes[0]))
+    for n in nodes:
+        k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/agent-{n}", "--timeout=120s")
+    k.kc("-n", NS, "wait", "--for=condition=Ready", "pod/provisioner", "--timeout=120s")
+    for n in nodes:
+        k.kc("-n", NS, "exec", f"agent-{n}", "--", "mkdir", "-p", BASE)
+        k.kc("-n", NS, "cp", "--", str(tmp / "agent"), f"agent-{n}:/tmp/agent")
+        k.kc("-n", NS, "exec", f"agent-{n}", "--", "chmod", "+x", "/tmp/agent")
+    k.kc("-n", NS, "cp", "--", str(tmp / "provisioner"), "provisioner:/tmp/provisioner")
+    k.kc("-n", NS, "exec", "provisioner", "--", "chmod", "+x", "/tmp/provisioner")
+    for n in nodes:
+        procs.append(subprocess.Popen(
+            ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
+             "/tmp/agent", f"--storage-class={CLASS}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
+             "--min-free-percent=1"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
+    procs.append(subprocess.Popen(
+        ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
+         "/tmp/provisioner", "--lease-name=xfsp-e2e"], stdout=subprocess.DEVNULL,
+        stderr=open(tmp / "provisioner.log", "w"), text=True))
+
+
+def metrics_of(k, node):
+    """The text of /metrics of the agent on a node, and the status of /readyz."""
+    pod_name = f"agent-{node}"
+    text = k.kc("-n", NS, "exec", pod_name, "--", "wget", "-qO-", "http://127.0.0.1:9090/metrics").stdout
+    return text
+
+
+def metric(text, name, **labels):
+    """The value of one series of a Prometheus text, or None."""
+    for line in text.splitlines():
+        if line.startswith("#") or not line.startswith(name):
+            continue
+        head, _, val = line.rpartition(" ")
+        series, _, lab = head.partition("{")
+        if series != name:
+            continue
+        if all(f'{k}="{v}"' in lab for k, v in labels.items()):
+            return float(val)
+    return None
+
+
+def ready_nodes(k):
+    return sorted(n["metadata"]["name"] for n in k.get("nodes", "-l", f"{GROUP}/ready=true")["items"])
+
+
+def scenarios(k, nodes, rep, state):
+    def labels():
+        got = k.wait_for("every node ready=true", lambda: ready_nodes(k) == sorted(nodes) and True, timeout=120)
+        assert got
+    rep.case("agents label the nodes ready", labels)
+    if rep.failed:
+        return
+
+    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+           "metadata": {"name": "data", "namespace": NS, "annotations": {f"{GROUP}/size": "8Mi"}},
+           "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": CLASS,
+                    "resources": {"requests": {"storage": "1Gi"}}}}
+
+    def provision():
+        k.apply(pvc)
+        k.wait_for("PVC Bound", lambda: k.get("-n", NS, "pvc", "data")["status"].get("phase") == "Bound")
+        pv = k.get("pv", k.get("-n", NS, "pvc", "data")["spec"]["volumeName"])
+        state["pv"] = pv["metadata"]["name"]
+        ann = pv["metadata"]["annotations"]
+        assert pv["spec"]["local"]["path"].startswith(BASE + "/xfsp-e2e_data_"), pv["spec"]["local"]
+        assert pv["spec"]["persistentVolumeReclaimPolicy"] == "Delete"
+        k.wait_for("an ack from every node", lambda: all(f"ack.{GROUP}/{n}" in k.get("pv", state["pv"])["metadata"]["annotations"] for n in nodes))
+        ann = k.get("pv", state["pv"])["metadata"]["annotations"]
+        for n in nodes:
+            assert ann[f"ack.{GROUP}/{n}"] == str(8 * MIB), ann
+    rep.case("PVC becomes a PV, every node acknowledges 8 MiB", provision)
+
+    def quota_enforced():
+        k.apply(app_pod("app-1", "data", ["sh", "-c", "df -k /d | tail -1; dd if=/dev/zero of=/d/f bs=1M count=20 2>&1; ls -l /d/f; sleep 600"], node=nodes[1]))
+        k.wait_for("app-1 running", lambda: k.get("-n", NS, "pod", "app-1")["status"].get("phase") == "Running", timeout=120)
+        out = k.wait_for("dd finished", lambda: "No space left" in k.kc("-n", NS, "logs", "app-1").stdout and k.kc("-n", NS, "logs", "app-1").stdout)
+        assert " 8192 " in out.splitlines()[0] or "8192" in out.splitlines()[0], "df does not show the 8 MiB quota:\n" + out
+        size = [l for l in out.splitlines() if l.startswith("-rw") and l.endswith("/d/f")]
+        assert size, out
+        n = int(size[0].split()[4])
+        assert 6 * MIB <= n <= 8 * MIB, f"file size {n}\n{out}"
+    rep.case("write past the limit stops with ENOSPC and df shows the quota", quota_enforced)
+
+    def agent_metrics():
+        # The numbers are those of the last pass, at most one interval (5 s) old.
+        def filled():
+            t = metrics_of(k, nodes[1])
+            u = metric(t, "xfsprovisioner_volume_used_bytes", namespace=NS, pvc="data")
+            return t if u and u >= 6 * MIB else None
+        text = k.wait_for("usage in the metrics", filled, timeout=30, every=2)
+        used = metric(text, "xfsprovisioner_volume_used_bytes", namespace=NS, pvc="data")
+        limit = metric(text, "xfsprovisioner_volume_limit_bytes", namespace=NS, pvc="data")
+        req = metric(text, "xfsprovisioner_volume_requested_limit_bytes", namespace=NS, pvc="data")
+        assert used is not None and 6 * MIB <= used <= 8 * MIB, f"used {used}"
+        assert limit == 8 * MIB and req == 8 * MIB, f"limit {limit} requested {req}"
+        assert metric(text, "xfsprovisioner_node_ready") == 1.0
+        assert metric(text, "xfsprovisioner_node_ready_reason", reason="ok") == 1.0
+        assert metric(text, "xfsprovisioner_fs_size_bytes") > 1 << 30
+        assert metric(text, "xfsprovisioner_volume_unused_seconds", namespace=NS, pvc="data") == 0.0, "a pod uses it"
+        # Another node has the directory too, and no pod uses it there.
+        other = metrics_of(k, nodes[0])
+        assert metric(other, "xfsprovisioner_volume_unused_seconds", namespace=NS, pvc="data") > 0
+        for path in ("healthz", "readyz"):
+            r = k.kc("-n", NS, "exec", f"agent-{nodes[1]}", "--", "wget", "-qO-", f"http://127.0.0.1:9090/{path}")
+            assert r.stdout.strip() == "ok", (path, r.stdout)
+    rep.case("agent /metrics shows usage, limit, readiness; /healthz and /readyz answer", agent_metrics)
+
+    def second_pod_pending():
+        k.apply(app_pod("app-2", "data", ["sleep", "600"], node=nodes[2]))
+        def pending():
+            p = k.get("-n", NS, "pod", "app-2")
+            ev = k.kc("-n", NS, "get", "events", "--field-selector", "involvedObject.name=app-2", "-o", "json").stdout
+            return p["status"].get("phase") == "Pending" and "ReadWriteOncePod" in ev
+        k.wait_for("app-2 Pending with the RWOP message", pending, timeout=60)
+        time.sleep(10)
+        assert k.get("-n", NS, "pod", "app-2")["status"].get("phase") == "Pending", "second pod started"
+    rep.case("a second pod on the same PVC stays Pending (RWOP)", second_pod_pending)
+
+    def resize():
+        k.kc("-n", NS, "annotate", "pvc", "data", f"{GROUP}/size=16Mi", "--overwrite")
+        k.wait_for("ack 16 MiB", lambda: all(k.get("pv", state["pv"])["metadata"]["annotations"].get(f"ack.{GROUP}/{n}") == str(16 * MIB) for n in nodes), timeout=60)
+        r = k.kc("-n", NS, "exec", "app-1", "--", "sh", "-c", "df -k /d | tail -1 && dd if=/dev/zero of=/d/g bs=1M count=6 2>&1; ls -l /d/g", check=False)
+        assert "No space left" not in r.stdout, r.stdout
+        assert " 16384 " in r.stdout.splitlines()[0], r.stdout
+    rep.case("raising the annotation raises the limit while the pod runs", resize)
+
+    def lower():
+        k.kc("-n", NS, "annotate", "pvc", "data", f"{GROUP}/size=2Mi", "--overwrite")
+        k.wait_for("ack 2 MiB", lambda: all(k.get("pv", state["pv"])["metadata"]["annotations"].get(f"ack.{GROUP}/{n}") == str(2 * MIB) for n in nodes), timeout=60)
+        r = k.kc("-n", NS, "exec", "app-1", "--", "sh", "-c", "ls -l /d/f; dd if=/dev/zero of=/d/h bs=1M count=1 2>&1; true", check=False)
+        assert "No space left" in r.stdout, r.stdout
+        assert "/d/f" in r.stdout, r.stdout
+    rep.case("lowering below the usage keeps files and refuses new writes", lower)
+
+    def bad_annotation():
+        k.kc("-n", NS, "annotate", "pvc", "data", f"{GROUP}/size=lots", "--overwrite")
+        time.sleep(12)
+        ann = k.get("pv", state["pv"])["metadata"]["annotations"]
+        assert all(ann[f"ack.{GROUP}/{n}"] == str(2 * MIB) for n in nodes), ann
+        ev = k.kc("get", "events", "-A", "--field-selector", f"involvedObject.name={state['pv']}", "-o", "json").stdout
+        assert "SizeRefused" in ev, ev[:500]
+    rep.case("a bad annotation keeps the limit and gives an Event", bad_annotation)
+
+    def other_node_empty():
+        k.kc("-n", NS, "annotate", "pvc", "data", f"{GROUP}/size=8Mi", "--overwrite")
+        k.kc("-n", NS, "delete", "pod", "app-1", "app-2", "--wait=true", "--timeout=90s")
+        k.apply(app_pod("app-3", "data", ["sh", "-c", "ls -A /d | wc -l; sleep 600"], node=nodes[2]))
+        k.wait_for("app-3 running", lambda: k.get("-n", NS, "pod", "app-3")["status"].get("phase") == "Running", timeout=120)
+        out = k.wait_for("app-3 output", lambda: k.kc("-n", NS, "logs", "app-3").stdout.strip())
+        assert out == "0", f"the other node's directory is not empty: {out!r}"
+    rep.case("the pod on another node sees an empty directory with the quota", other_node_empty)
+
+    def delete_removes_pv():
+        k.kc("-n", NS, "delete", "pod", "app-3", "--wait=true", "--timeout=90s")
+        k.kc("-n", NS, "delete", "pvc", "data", "--wait=true", "--timeout=60s")
+        k.wait_for("PV gone", lambda: k.kc("get", "pv", state["pv"], check=False).returncode != 0, timeout=60)
+    rep.case("deleting the PVC removes the PV", delete_removes_pv)
+
+    t_deleted = time.time()
+    state["t_deleted"] = t_deleted
+    rep.case("agent metrics count the orphan directory after the PV is gone", lambda: orphan_counted(k, nodes))
+
+    def aged_setup():
+        aged = json.loads(json.dumps(pvc))
+        aged["metadata"]["name"] = "aged"
+        k.apply(aged)
+        k.wait_for("aged Bound", lambda: k.get("-n", NS, "pvc", "aged")["status"].get("phase") == "Bound")
+        k.apply(app_pod("app-4", "aged", ["sh", "-c",
+            "echo old > /d/old.log && echo new > /d/new.log && mkdir /d/sub && echo o > /d/sub/o.log && "
+            "touch -t 202601010000 /d/old.log /d/sub/o.log && ls -l /d && sleep 600"], node=nodes[1]))
+        k.wait_for("files made", lambda: "new.log" in k.kc("-n", NS, "logs", "app-4").stdout)
+        k.kc("-n", NS, "delete", "pod", "app-4", "--wait=true", "--timeout=90s")
+        state["t_unused"] = time.time()
+        d = [x for x in k.kc("-n", NS, "exec", f"agent-{nodes[1]}", "--", "ls", BASE).stdout.split() if "_aged_" in x]
+        assert len(d) == 1, d
+        state["aged_dir"] = f"{BASE}/{d[0]}"
+    rep.case("a volume with old and new files is made and left unused", aged_setup)
+
+    def invalid_pvc():
+        bad = json.loads(json.dumps(pvc))
+        bad["metadata"]["name"] = "bad"
+        bad["spec"]["accessModes"] = ["ReadWriteOnce"]
+        k.apply(bad)
+        def refused():
+            ev = k.kc("-n", NS, "get", "events", "--field-selector", "involvedObject.name=bad", "-o", "json").stdout
+            return "ReadWriteOncePod" in ev and "ProvisioningFailed" in ev
+        k.wait_for("a refusal Event", refused, timeout=40)
+        assert k.get("-n", NS, "pvc", "bad")["status"].get("phase") == "Pending"
+    rep.case("a PVC with another access mode is refused with an Event", invalid_pvc)
+
+    def early_keep():
+        # Before the TTL the orphan must still be there.
+        left = k.kc("-n", NS, "exec", f"agent-{nodes[0]}", "--", "ls", BASE).stdout.split()
+        assert any(x.startswith("xfsp-e2e_data_") for x in left), f"removed early: {left}"
+    rep.case("the orphan directory is still there before orphanTTL", early_keep)
+
+    def orphan_removed():
+        wait = state["t_deleted"] + 11 * 60 + 90 - time.time()  # TTL 10m, plus the agent interval and slack
+        def gone():
+            for n in nodes:
+                left = k.kc("-n", NS, "exec", f"agent-{n}", "--", "ls", BASE).stdout.split()
+                if any(x.startswith("xfsp-e2e_data_") for x in left):
+                    return False
+            return True
+        k.wait_for("orphan directories removed on every node", gone, timeout=max(wait, 60), every=10)
+        assert time.time() - state["t_deleted"] >= 10 * 60, "removed before 10 minutes"
+        left = k.kc("-n", NS, "exec", f"agent-{nodes[1]}", "--", "ls", BASE).stdout.split()
+        assert any("_aged_" in x for x in left), "the live volume was removed"
+    rep.case("orphan directories are removed on every node after orphanTTL", orphan_removed)
+
+    def pruned():
+        def done():
+            r = k.kc("-n", NS, "exec", f"agent-{nodes[1]}", "--", "ls", "-R", state["aged_dir"], check=False).stdout
+            return "old.log" not in r and "o.log" not in r and r
+        out = k.wait_for("old files removed", done, timeout=180, every=10)
+        assert "new.log" in out, f"a new file was removed: {out}"
+        assert time.time() - state["t_unused"] >= 10 * 60, "pruned before 10 minutes of idleness"
+        assert "sub:" in out, "a new (empty) directory must stay: " + out
+    rep.case("maxFileAge removes old files of an unused volume and keeps new ones", pruned)
+
+    def counters():
+        text = metrics_of(k, nodes[1])
+        assert metric(text, "xfsprovisioner_orphans_removed_total") >= 1, "orphan counter"
+        assert metric(text, "xfsprovisioner_files_pruned_total") >= 2, "pruned counter"
+        assert metric(text, "xfsprovisioner_volume_used_bytes", namespace=NS, pvc="data") is None, "the series of a removed volume stays"
+    rep.case("counters count the removals and the series of a removed volume are gone", counters)
+
+
+
+
+def orphan_counted(k, nodes):
+    def seen():
+        return metric(metrics_of(k, nodes[0]), "xfsprovisioner_orphan_dirs") == 1.0
+    k.wait_for("orphan_dirs == 1", seen, timeout=60, every=3)
+
+
+def teardown(k, nodes, procs):
+    for p in procs:
+        p.terminate()
+    # Directories on the hosts, from the agent pods that are still there.
+    for n in nodes:
+        k.kc("-n", NS, "exec", f"agent-{n}", "--", "rm", "-rf", BASE, check=False)
+    out = k.kc("get", "pv", "-o", "json", check=False)
+    try:
+        for pv in json.loads(out.stdout)["items"]:
+            if pv["spec"].get("storageClassName") == CLASS:
+                k.kc("delete", "pv", pv["metadata"]["name"], "--wait=false", check=False)
+    except ValueError:
+        pass
+    # The programs run inside the pods and kubectl exec does not stop them:
+    # delete the pods first, or an agent puts the label back.
+    k.kc("-n", NS, "delete", "pod", "--all", "--wait=true", "--timeout=90s", check=False)
+    for n in nodes:
+        k.kc("label", "node", n, f"{GROUP}/ready-", check=False)
+    k.kc("delete", "storageclass", CLASS, "--wait=false", check=False)
+    k.kc("delete", "clusterrolebinding", NS, check=False)
+    k.kc("delete", "clusterrole", NS, check=False)
+    k.kc("delete", "namespace", NS, "--wait=false", check=False)
+
+
+if __name__ == "__main__":
+    main()

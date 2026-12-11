@@ -1,0 +1,65 @@
+# Values of the xfsprovisioner chart. Every value has its line in
+# docs/reference/chart-values.md; a test fails when one is missing there.
+
+image:
+  # Registry and path prefix; the images are <registry>/xfsprovisioner-agent
+  # and <registry>/xfsprovisioner-provisioner.
+  registry: ghcr.io/zystem
+  # Empty means the appVersion of the chart. Pin a digest in production:
+  # "0.1.0@sha256:...".
+  tag: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+storageClass:
+  # Make the StorageClass. Its parameters are read by the agents once at start.
+  create: true
+  name: node-scratch
+  isDefault: false
+  parameters:
+    # Required. A directory inside the XFS volume, the same on every node.
+    # It must be under agent.hostPath. The agent never creates it.
+    basePath: ""
+    mode: "0770"
+    uid: "0"
+    gid: "0"
+    # maxVolumeSize: "50%"
+    # orphanTTL: "15m"
+    # maxFileAge: "168h"
+    # ackWait: "10s"
+
+agent:
+  # Required. Where the XFS volume is mounted on the node, for example
+  # /var/mnt/logs on Talos. It is mounted at the same path in the pod.
+  hostPath: ""
+  interval: 30s
+  minFreePercent: 10
+  # The agent needs mknod, quotactl and ioctl on a host file system.
+  # "privileged: false" with capabilities has not been run: see
+  # docs/production-checklist.md.
+  privileged: true
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  nodeSelector: {}
+  # Run on every node that has the volume. Add a selector to limit it.
+  tolerations:
+    - operator: Exists
+  priorityClassName: system-node-critical
+  podAnnotations: {}
+
+provisioner:
+  replicas: 2
+  workers: 4
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  nodeSelector: {}
+  tolerations: []
+  podAnnotations: {}
+
+metrics:
+  port: 9090
+
+# Labels the node gets: <group>/ready. Change only together with the code.
+nameOverride: ""

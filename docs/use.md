@@ -1,0 +1,48 @@
+# Use a volume in an app
+
+How-to.
+
+## The size
+
+The size is the annotation `xfsprovisioner.example/size` on the PVC (a Kubernetes
+quantity such as `500Mi` or `2Gi`). If it is missing the size is
+`spec.resources.requests.storage`. After creation the request is not used any more:
+Kubernetes cannot resize `local` volumes, so the annotation is the only knob.
+
+Change the size with `kubectl annotate pvc <name> xfsprovisioner.example/size=1Gi --overwrite`.
+Every agent applies it within one interval, with no pod restart, up or down. A value
+that is not valid, or above `maxVolumeSize`, is refused: the limit stays and the PV
+gets the Event `SizeRefused`. Lowering a limit below the usage keeps the files and
+refuses new writes.
+
+A write past the limit fails with `ENOSPC` (not `EDQUOT`). The app must rotate its files.
+
+## Deployment
+
+The access mode is `ReadWriteOncePod`, so a second pod on the same PVC stays
+`Pending`. A Deployment must use `strategy: Recreate`.
+
+## StatefulSet
+
+`volumeClaimTemplates` work: each replica gets its own PVC and directory. The
+annotation goes in the template's metadata.
+
+```yaml
+volumeClaimTemplates:
+  - metadata:
+      name: logs
+      annotations:
+        xfsprovisioner.example/size: 500Mi
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 1Gi}}
+```
+
+Not run: a StatefulSet and a Deployment in the cluster test (only bare pods were run).
+
+## Where the data is
+
+A pod on another node sees an empty directory: data does not move. Old files stay on
+the old node until the PVC is deleted (then they go after `orphanTTL`) or until
+`maxFileAge` removes them from an unused volume.
