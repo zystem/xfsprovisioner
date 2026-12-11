@@ -1,0 +1,38 @@
+# Chart values
+
+Reference for `charts/xfsprovisioner/values.yaml`. A test fails when a value has no
+line here. "Required" means the chart refuses to render without it.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `image.registry` | `ghcr.io/zystem` | Prefix of both images. |
+| `image.tag` | chart `appVersion` | Image tag; pin a digest (`0.1.0@sha256:...`) in production. |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `image.pullSecrets` | `[]` | |
+| `storageClass.create` | `true` | Make the StorageClass. |
+| `storageClass.name` | `node-scratch` | Also passed to the agents as `--storage-class`. |
+| `storageClass.isDefault` | `false` | Mark it as the default class. Think twice: a PVC without a class then needs the annotation. |
+| `storageClass.parameters.basePath` | required | See [storageclass.md](storageclass.md). Must be inside `agent.hostPath`. |
+| `storageClass.parameters.mode` | `0770` | |
+| `storageClass.parameters.uid` | `0` | |
+| `storageClass.parameters.gid` | `0` | |
+| `agent.hostPath` | required | Where the XFS volume is mounted on the node; mounted at the same path in the pod. |
+| `agent.interval` | `30s` | `--interval`. |
+| `agent.minFreePercent` | `10` | `--min-free-percent`. |
+| `agent.privileged` | `true` | The agent needs `mknod`, `quotactl`, `ioctl`. `false` has not been run. |
+| `agent.resources` | 20m / 32Mi, limit 128Mi | |
+| `agent.nodeSelector` | `{}` | Limit the agent to nodes that have the volume. |
+| `agent.tolerations` | `Exists` | The agent runs on every node, tainted ones too. |
+| `agent.priorityClassName` | `system-node-critical` | |
+| `agent.podAnnotations` | `{}` | |
+| `provisioner.replicas` | `2` | One leader works, the others wait. |
+| `provisioner.workers` | `4` | `--workers`. |
+| `provisioner.resources` | 10m / 32Mi, limit 128Mi | |
+| `provisioner.nodeSelector` | `{}` | |
+| `provisioner.tolerations` | `[]` | |
+| `provisioner.podAnnotations` | `{}` | |
+| `metrics.port` | `9090` | Port of `/metrics`, `/healthz`, `/readyz` of both programs. |
+| `nameOverride` | empty | Name of the objects. |
+
+A change of a value that is read by the agent at start (the StorageClass parameters)
+needs `kubectl -n <ns> rollout restart daemonset/<name>-agent`.

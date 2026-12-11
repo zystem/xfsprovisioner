@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "xfsp.name" . }}-provisioner
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "xfsp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: provisioner
+spec:
+  replicas: {{ .Values.provisioner.replicas }}
+  selector:
+    matchLabels: {{- include "xfsp.selector" . | nindent 6 }}
+      app.kubernetes.io/component: provisioner
+  template:
+    metadata:
+      labels: {{- include "xfsp.selector" . | nindent 8 }}
+        app.kubernetes.io/component: provisioner
+      {{- with .Values.provisioner.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "xfsp.name" . }}-provisioner
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: provisioner
+          image: "{{ .Values.image.registry }}/xfsprovisioner-provisioner:{{ include "xfsp.tag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --lease-name={{ include "xfsp.name" . }}
+            - --workers={{ .Values.provisioner.workers }}
+            - --metrics-addr=:{{ .Values.metrics.port }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports:
+            - {name: metrics, containerPort: {{ .Values.metrics.port }}}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.provisioner.resources | nindent 12 }}
+      {{- with .Values.provisioner.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.provisioner.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

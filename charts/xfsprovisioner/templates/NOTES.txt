@@ -1,0 +1,8 @@
+xfsprovisioner {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
+
+Look at:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl get nodes -L xfsprovisioner.example/ready
+
+A node is ready when the label is "true". Then make a PVC of class
+{{ .Values.storageClass.name }} (ReadWriteOncePod, annotation xfsprovisioner.example/size).
