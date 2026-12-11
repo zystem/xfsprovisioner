@@ -18,5 +18,7 @@ Each page is one kind (tutorial, how-to, reference, explanation). A test
 | [faq.md](faq.md) | explanation | short answers |
 | [supported-versions.md](supported-versions.md) | reference | versions that were run |
 | [testing.md](testing.md) | how-to | run the tests, see what was run |
+| [security.md](security.md) | explanation | know what to expect, the threat model, the assurance case |
+| [security-policies.md](security-policies.md) | reference | the rules for secrets, dependencies and findings |
 
 The tutorial is the "Try it" part of the [README](../README.md).
