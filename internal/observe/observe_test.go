@@ -1,12 +1,17 @@
 package observe
 
 import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/zystem/xfsprovisioner/internal/agent"
@@ -112,5 +117,53 @@ func TestProvisionerMetricsHaveAllResults(t *testing.T) {
 	p.Provision.WithLabelValues("created").Inc()
 	if n := testutil.CollectAndCount(p.Provision); n != 3 {
 		t.Errorf("%d series, want created, refused, error", n)
+	}
+}
+
+func TestServeAnswersAndStopsWithTheContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	done := make(chan error, 1)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	go func() { done <- Serve(ctx, addr, Handler(prometheus.NewRegistry(), nil), log) }()
+	var resp *http.Response
+	for i := 0; i < 100; i++ {
+		if resp, err = http.Get("http://" + addr + "/healthz"); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("healthz: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Serve returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not stop")
+	}
+	if err := Serve(context.Background(), "256.0.0.1:1", http.NewServeMux(), log); err == nil {
+		t.Error("a bad address was accepted")
+	}
+}
+
+func TestLastPass(t *testing.T) {
+	a := NewAgent()
+	if !a.LastPass().IsZero() {
+		t.Error("a pass before the first")
+	}
+	now := time.Now()
+	a.Pass(agent.Result{}, time.Second, now)
+	if !a.LastPass().Equal(now) {
+		t.Error("LastPass is not the time of the pass")
 	}
 }
