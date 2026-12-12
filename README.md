@@ -6,7 +6,7 @@ Node-local volumes with a hard size limit, for Kubernetes on Talos Linux. A
 PersistentVolumeClaim becomes a directory on the node's XFS volume with an XFS
 project quota. There is no CSI driver and no data moves between nodes.
 
-Status: version 0.1.0 (2026-12-11). Release files are signed ([docs/verifying-releases.md](docs/verifying-releases.md)). See [docs/testing.md](docs/testing.md) for what was
+Status: version 0.1.0 (2026-12-12). Release files are signed ([docs/verifying-releases.md](docs/verifying-releases.md)). See [docs/testing.md](docs/testing.md) for what was
 run and what was not.
 
 ## When to use it, and when not

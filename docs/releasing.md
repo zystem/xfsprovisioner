@@ -60,5 +60,12 @@ list of files, and `--no-push: nothing was sent, nothing was signed`.
 
 **2026-12-11, before the first release:** `tools/release.py --version 0.1.0 --no-push` on a developer
 machine (output as above, 56 packages in the SBOM); `tools/repro_check.py` (both programs build to the same
-bytes in two directories). **Not run:** the publishing steps, until the first tag is pushed; see the end of
-[verifying-releases.md](verifying-releases.md) for what was run after it.
+bytes in two directories). 
+**2026-12-12, the release 0.1.0** (tag `v0.1.0` on `ab3a791`, signed with the SSH key of `zystem`;
+`git tag -v` with the allowed signers: good signature). The workflow `release` ran once, all steps passed
+in 7 min 59 s: the code checks, the document tests, every test on a loop XFS under the race detector with
+the coverage minimum, `tools/release.py` (push of the two images and the chart, signing, the GitHub release
+with 12 assets), and the attestations of the files and of both images. The three packages were public
+at once (anonymous pull answered 200; no visibility change was needed). The checks of
+[verifying-releases.md](verifying-releases.md) were then run on the released files.
+**Not run:** a second release, a release with a vulnerability to name in the changelog.

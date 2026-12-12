@@ -17,7 +17,7 @@ xfsprovisioner gives a pod a directory with a size limit on the node's disk. Its
 
 ## What is supported
 
-See [docs/supported-versions.md](docs/supported-versions.md). The first release is 0.1.0 (2026-12-11). In short: the latest release and the head of `main`; a fix is made there.
+See [docs/supported-versions.md](docs/supported-versions.md). The first release is 0.1.0 (2026-12-12). In short: the latest release and the head of `main`; a fix is made there.
 
 ## What helps a reviewer
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.1.0 - 2026-12-11
+## 0.1.0 - 2026-12-12
 
 First release. Agent (preflight, directories, project quota, orphan cleanup,
 `maxFileAge`), provisioner (leader election, acks), metrics and health, Helm
