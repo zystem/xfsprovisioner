@@ -13,3 +13,11 @@ Reference. "Run" means the tests of [testing](testing.md) passed on it.
 | Other file systems, other distributions | | not supported, not run |
 
 The chart sets `kubeVersion: >=1.30.0-0`; versions below 1.37 were not run.
+
+## xfsprovisioner versions
+
+| Version | State |
+|---|---|
+| 0.1.0 (2026-12-11) | the first release; supported, with the head of `main` |
+
+Only the latest release and the head of `main` get fixes ([../SECURITY.md](../SECURITY.md)).
