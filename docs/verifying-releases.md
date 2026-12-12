@@ -62,5 +62,19 @@ and compare `sha256sum`.
 
 ## What was run
 
-Not run yet: this page was written before the first release was published; the checks above are run on the
-released files right after the release, and the result and the date are written here.
+**2026-12-12, on the release 0.1.0**, from a machine with no login to ghcr:
+
+- `cosign verify` of the two images and of the chart: the checks of the transparency log and of the
+  certificate chain passed for each, with the identity of `release.yml` at `refs/tags/v0.1.0`.
+- `cosign verify-blob` of both binaries, the chart `.tgz`, the SBOM and the VEX document: `Verified OK`
+  each; `sha256` of both binaries equals the `.sha256` file.
+- `gh attestation verify` of the agent image and of the agent binary: exit code 0 (the command printed
+  nothing here).
+- `git tag -v v0.1.0` with the allowed signers above: `Good "git" signature ... ED25519`.
+- `helm pull oci://ghcr.io/zystem/charts/xfsprovisioner --version 0.1.0` and `docker pull` of the agent
+  image worked with no login; the image prints its usage, the chart renders with the image tags
+  `0.1.0` and contains `LICENSE`.
+
+**Not run:** `cosign verify` of the provisioner binary's attestation, the rebuild of the release binary
+from the tag ([the build is repeatable](#the-build-is-repeatable) is checked by CI, not by this
+comparison), and an installation of the released chart in a cluster.

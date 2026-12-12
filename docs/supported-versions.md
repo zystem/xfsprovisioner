@@ -18,6 +18,6 @@ The chart sets `kubeVersion: >=1.30.0-0`; versions below 1.37 were not run.
 
 | Version | State |
 |---|---|
-| 0.1.0 (2026-12-11) | the first release; supported, with the head of `main` |
+| 0.1.0 (2026-12-12) | the first release; supported, with the head of `main` |
 
 Only the latest release and the head of `main` get fixes ([../SECURITY.md](../SECURITY.md)).
