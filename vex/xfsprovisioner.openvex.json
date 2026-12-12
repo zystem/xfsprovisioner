@@ -1,0 +1,20 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/zystem/xfsprovisioner/blob/main/vex/xfsprovisioner.openvex.json",
+  "author": "zystem",
+  "role": "maintainer",
+  "timestamp": "2026-12-11T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {"name": "GO-2026-7038", "description": "Excessive memory consumption from unused JSON errors in decoding in encoding/json (Go standard library, fixed in Go 1.27.5)"},
+      "products": [
+        {"@id": "pkg:oci/xfsprovisioner-agent"},
+        {"@id": "pkg:oci/xfsprovisioner-provisioner"}
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "govulncheck v1.11.0 on Go 1.26.12 (2026-12-11) reports that the code does not call the vulnerable function; the check runs on every change and every week (tools/code_checks.py)."
+    }
+  ]
+}

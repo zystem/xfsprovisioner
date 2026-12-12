@@ -61,6 +61,21 @@ jobs:
           name: doc-results
           path: results/doc_tests.xml
 
+  repro:
+    # A repeat build of each program gives the same bytes (tools/repro_check.py).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: python3 tools/repro_check.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: repro-results
+          path: results/repro.xml
+
   images:
     runs-on: ubuntu-24.04
     steps:
