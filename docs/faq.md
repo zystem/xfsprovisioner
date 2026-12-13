@@ -4,7 +4,7 @@
 
 **Can a pod move to another node?** Yes, and it sees an empty directory. The old files stay on the old node.
 
-**Can two pods share a volume?** No. The access mode is `ReadWriteOncePod`.
+**Can two pods share a volume?** Yes, on the same node, with `ReadWriteOnce` on a pinned class (`node-scratch`): both pods share the directory and the limit. With `ReadWriteOncePod`, and always on the floating class, no.
 
 **Why is the size an annotation and not `requests.storage`?** Kubernetes cannot resize `local` volumes and rejects a smaller request. The annotation can go up and down.
 

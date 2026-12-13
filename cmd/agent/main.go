@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +38,7 @@ import (
 func main() {
 	var (
 		node      = flag.String("node-name", os.Getenv("NODE_NAME"), "name of this node (default: $NODE_NAME)")
-		className = flag.String("storage-class", "node-scratch", "name of the StorageClass; its parameters are read once at start")
+		className = flag.String("storage-class", "node-scratch", "name of the StorageClass, or several names separated by commas; their parameters are read once at start and must be the same")
 		base      = flag.String("base-path", "", "with --once only: the directory to check")
 		mountpt   = flag.String("expected-mountpoint", "", "mount point of the volume that must hold basePath; detects a stale mount view (default: not checked)")
 		minFree   = flag.Float64("min-free-percent", 10, "least free space of the file system, in percent; 0 turns the check off")
@@ -81,15 +82,25 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	sc, err := cs.StorageV1().StorageClasses().Get(ctx, *className, metav1.GetOptions{})
-	if err != nil {
-		log.Error("read StorageClass", "name", *className, "error", err)
-		os.Exit(1)
-	}
-	params, err := class.Parse(sc.Parameters, func(s string) (uint64, error) { return volume.ParseSize(s, 0) })
-	if err != nil {
-		log.Error("StorageClass parameters", "name", *className, "error", err)
-		os.Exit(1)
+	names := strings.Split(*className, ",")
+	var params class.Params
+	for i, name := range names {
+		sc, err := cs.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			log.Error("read StorageClass", "name", name, "error", err)
+			os.Exit(1)
+		}
+		p, err := class.Parse(sc.Parameters, func(s string) (uint64, error) { return volume.ParseSize(s, 0) })
+		if err != nil {
+			log.Error("StorageClass parameters", "name", name, "error", err)
+			os.Exit(1)
+		}
+		if i == 0 {
+			params = p
+		} else if p != params {
+			log.Error("StorageClass parameters differ", "name", name, "first", names[0])
+			os.Exit(1)
+		}
 	}
 
 	met := observe.NewAgent()
@@ -140,7 +151,7 @@ func main() {
 	set := nodelabel.Setter{Client: cs, Node: *node, Key: *label}
 	pf := preflight.Config{Base: params.BasePath, ExpectedMountpoint: *mountpt, MinFreePercent: *minFree, DevDir: *devDir}
 	var fsSize uint64
-	ag := &agent.Agent{Node: *node, ClassName: *className, Params: params, Client: cs, Events: rec, FSSize: func() uint64 { return fsSize }, Log: log,
+	ag := &agent.Agent{Node: *node, ClassName: names[0], AlsoClasses: names[1:], Params: params, Client: cs, Events: rec, FSSize: func() uint64 { return fsSize }, Log: log,
 		PodsUsing: func() (map[string]bool, error) { return podsUsing(podInf.Lister()) }}
 	synced := false // the first full pass finished without an error
 

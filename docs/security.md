@@ -26,7 +26,7 @@ Kind: explanation (what to expect and why). Rules for secrets and findings are i
 | The node's other disk space | a volume with no limit | a size is required, there is a maximum in the class, and `preflight` fails when the quota is not enforced |
 | The cluster | a request that makes a PV on a node that cannot enforce quota | the node label `ready=true` is set only after `preflight` passes, and the PV is pinned to labelled nodes |
 | The API server | too wide a role | the ClusterRoles are the least that works ([reference/chart-values.md](reference/chart-values.md), `templates/rbac.yaml`) |
-| A user of PVCs | picking another tenant's volume | a PV is bound to one PVC (`ReadWriteOncePod`, `claimRef`); the directory name holds namespace and PVC |
+| A user of PVCs | picking another tenant's volume | a PV is bound to one PVC (`claimRef`; the PVC is namespaced, and with `ReadWriteOnce` only pods of its own namespace share it); the directory name holds namespace and PVC |
 
 Actors: a user who can create PVCs (untrusted for the size and the class, trusted by Kubernetes RBAC to use them), the cluster administrator (trusted), a pod on the node (untrusted; sees only its own mount), an attacker on the network (can reach `:9090`).
 

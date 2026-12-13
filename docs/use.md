@@ -19,8 +19,15 @@ A write past the limit fails with `ENOSPC` (not `EDQUOT`). The app must rotate i
 
 ## Deployment
 
-The access mode is `ReadWriteOncePod`, so a second pod on the same PVC stays
-`Pending`. A Deployment must use `strategy: Recreate`.
+The access mode decides what a second pod on the same PVC does:
+
+- `ReadWriteOncePod` (any class): the second pod stays `Pending`. A Deployment must use
+  `strategy: Recreate`.
+- `ReadWriteOnce` (only a class with `WaitForFirstConsumer`, so `node-scratch`): the
+  volume is on one node, and all pods that use it run on that node and share the
+  directory and its limit. A Deployment may use `RollingUpdate`. The floating class
+  refuses it with an Event, because a floating volume has a different directory on
+  every node.
 
 ## StatefulSet
 
@@ -43,6 +50,19 @@ Not run: a StatefulSet and a Deployment in the cluster test (only bare pods were
 
 ## Where the data is
 
-A pod on another node sees an empty directory: data does not move. Old files stay on
-the old node until the PVC is deleted (then they go after `orphanTTL`) or until
-`maxFileAge` removes them from an unused volume.
+Two classes, two answers (see [storageclass.md](reference/storageclass.md)):
+
+- `node-scratch` is **pinned**. The volume is made on the node where the scheduler puts
+  the first pod and stays there. A pod that restarts, is evicted or is recreated by a
+  StatefulSet goes back to the same node and sees its files. While that node is down,
+  cordoned out of reach or not ready (label `xfsprovisioner.example/ready` is not
+  `true`), the pod stays `Pending`: it is never started on another node with an empty
+  directory. To give up the data, delete the PVC and its pod; the new PVC is made
+  wherever the scheduler puts the pod. The data of the old one stays on the old node
+  until `orphanTTL`.
+- `node-scratch-any` is **floating**. Every ready node has a directory for the volume
+  and a pod gets an empty one wherever it runs. Use it only for data that may start
+  empty on every move, such as a cache.
+
+Old files of an unused volume go when its PVC is deleted (after `orphanTTL`) or when
+`maxFileAge` removes them.

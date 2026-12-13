@@ -9,6 +9,25 @@ metadata:
     storageclass.kubernetes.io/is-default-class: "true"
   {{- end }}
 provisioner: xfsprovisioner.example/node-local
+# The volume is made on the node where the first pod is scheduled and stays there.
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete
+allowVolumeExpansion: false
+parameters:
+  {{- range $k, $v := .Values.storageClass.parameters }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+{{- end }}
+{{- if .Values.floatingStorageClass.create }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .Values.floatingStorageClass.name }}
+  labels: {{- include "xfsp.labels" . | nindent 4 }}
+provisioner: xfsprovisioner.example/node-local
+# The volume exists on every ready node; a pod gets an empty directory on the node
+# where it runs, and data does not follow it.
 volumeBindingMode: Immediate
 reclaimPolicy: Delete
 allowVolumeExpansion: false

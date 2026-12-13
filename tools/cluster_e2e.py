@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NS = "xfsp-e2e"
 CLASS = "xfsp-e2e"
+PINNED = "xfsp-e2e-pinned"
 GROUP = "xfsprovisioner.example"
 BASE = "/var/mnt/logs/e2e"
 MOUNT = "/var/mnt/logs"
@@ -133,6 +134,7 @@ def main():
     ap.add_argument("--context", required=True)
     ap.add_argument("--workers", required=True, help="comma separated node names, each with the logs volume")
     ap.add_argument("--results", default=str(ROOT / "results"))
+    ap.add_argument("--only-pinned", action="store_true", help="run only the pinned-volume cases (about 3 minutes); the full run takes about 25")
     a = ap.parse_args()
     nodes = a.workers.split(",")
     k = Cluster(a.context)
@@ -140,7 +142,7 @@ def main():
     procs = []
     results = pathlib.Path(a.results)
     results.mkdir(parents=True, exist_ok=True)
-    state = {}
+    state = {"only_pinned": a.only_pinned}
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
@@ -163,7 +165,7 @@ def setup(k, nodes, tmp, procs, rep):
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": NS},
          "rules": [
              {"apiGroups": [""], "resources": ["persistentvolumes"], "verbs": ["get", "list", "watch", "create", "delete", "patch", "update"]},
-             {"apiGroups": [""], "resources": ["persistentvolumeclaims"], "verbs": ["get", "list", "watch"]},
+             {"apiGroups": [""], "resources": ["persistentvolumeclaims"], "verbs": ["get", "list", "watch", "patch"]},
              {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
              {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list", "watch", "patch"]},
              {"apiGroups": [""], "resources": ["events"], "verbs": ["create", "patch"]},
@@ -175,6 +177,9 @@ def setup(k, nodes, tmp, procs, rep):
          "subjects": [{"kind": "ServiceAccount", "name": "xfsp", "namespace": NS}]},
         {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": CLASS},
          "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "Immediate", "reclaimPolicy": "Delete",
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
+        {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": PINNED},
+         "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete",
          "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
     )
     for n in nodes:
@@ -192,7 +197,7 @@ def setup(k, nodes, tmp, procs, rep):
     for n in nodes:
         procs.append(subprocess.Popen(
             ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
-             "/tmp/agent", f"--storage-class={CLASS}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
+             "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
              "--min-free-percent=1"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
     procs.append(subprocess.Popen(
         ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
@@ -231,6 +236,9 @@ def scenarios(k, nodes, rep, state):
         assert got
     rep.case("agents label the nodes ready", labels)
     if rep.failed:
+        return
+    if state.get("only_pinned"):
+        pinned_scenarios(k, nodes, rep, state)
         return
 
     pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
@@ -407,7 +415,124 @@ def scenarios(k, nodes, rep, state):
         assert metric(text, "xfsprovisioner_volume_used_bytes", namespace=NS, pvc="data") is None, "the series of a removed volume stays"
     rep.case("counters count the removals and the series of a removed volume are gone", counters)
 
+    # Last: a pinned volume leaves an orphan directory that the cases above count.
+    pinned_scenarios(k, nodes, rep, state)
 
+
+
+
+def pinned_scenarios(k, nodes, rep, state):
+    """A class with WaitForFirstConsumer: the volume belongs to the node the scheduler chose."""
+    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+           "metadata": {"name": "pin", "namespace": NS, "annotations": {f"{GROUP}/size": "8Mi"}},
+           "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": PINNED,
+                    "resources": {"requests": {"storage": "1Gi"}}}}
+
+    def events_of(name):
+        return k.kc("-n", NS, "get", "events", "--field-selector", f"involvedObject.name={name}", "-o", "json").stdout
+
+    def running(name):
+        return k.get("-n", NS, "pod", name)["status"].get("phase") == "Running"
+
+    def provision():
+        k.apply(pvc)
+        time.sleep(8)  # nothing may happen before a pod is scheduled
+        assert k.get("-n", NS, "pvc", "pin")["status"].get("phase") == "Pending", "bound before any pod"
+        assert not k.get("-n", NS, "pvc", "pin")["spec"].get("volumeName"), "a PV was made before any pod"
+        k.apply(app_pod("pin-1", "pin", ["sh", "-c",
+            "echo kept > /d/kept.txt; df -k /d | tail -1; dd if=/dev/zero of=/d/f bs=1M count=20 2>&1; sleep 600"]))
+        k.wait_for("pin-1 running", lambda: running("pin-1"), timeout=150)
+        node = k.get("-n", NS, "pod", "pin-1")["spec"]["nodeName"]
+        assert node in nodes, f"the scheduler chose {node}"
+        state["pin_node"] = node
+        pvname = k.get("-n", NS, "pvc", "pin")["spec"]["volumeName"]
+        state["pin_pv"] = pvname
+        pv = k.get("pv", pvname)
+        assert pv["metadata"]["annotations"][f"{GROUP}/node"] == node, pv["metadata"]["annotations"]
+        host = k.get("node", node)["metadata"]["labels"]["kubernetes.io/hostname"]
+        exprs = {e["key"]: e["values"] for t in pv["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"]
+                 for e in t["matchExpressions"]}
+        assert exprs.get("kubernetes.io/hostname") == [host] and exprs.get(f"{GROUP}/ready") == ["true"], exprs
+    rep.case("pinned: nothing is made before a pod is scheduled; then the PV names that node", provision)
+
+    def only_that_node():
+        node = state["pin_node"]
+        k.wait_for("ack of the node", lambda: f"ack.{GROUP}/{node}" in k.get("pv", state["pin_pv"])["metadata"]["annotations"], timeout=60)
+        time.sleep(12)  # two agent intervals: another agent would have written its ack by now
+        ann = k.get("pv", state["pin_pv"])["metadata"]["annotations"]
+        acks = sorted(x for x in ann if x.startswith(f"ack.{GROUP}/"))
+        assert acks == [f"ack.{GROUP}/{node}"], acks
+        for n in nodes:
+            left = k.kc("-n", NS, "exec", f"agent-{n}", "--", "ls", BASE).stdout.split()
+            has = any(x.startswith("xfsp-e2e_pin_") for x in left)
+            assert has == (n == node), f"{n}: directory present={has}, pinned to {node}"
+    rep.case("pinned: only the agent of that node makes the directory and acks", only_that_node)
+
+    def quota():
+        out = k.wait_for("dd finished", lambda: "No space left" in k.kc("-n", NS, "logs", "pin-1").stdout and k.kc("-n", NS, "logs", "pin-1").stdout)
+        assert "8192" in out.splitlines()[0], "df does not show the 8 MiB quota:\n" + out
+    rep.case("pinned: the quota is enforced", quota)
+
+    def comes_back():
+        k.kc("-n", NS, "delete", "pod", "pin-1", "--wait=true", "--timeout=90s")
+        k.apply(app_pod("pin-2", "pin", ["sh", "-c", "cat /d/kept.txt; sleep 600"]))
+        k.wait_for("pin-2 running", lambda: running("pin-2"), timeout=150)
+        assert k.get("-n", NS, "pod", "pin-2")["spec"]["nodeName"] == state["pin_node"], "the pod moved"
+        out = k.wait_for("pin-2 output", lambda: k.kc("-n", NS, "logs", "pin-2").stdout.strip())
+        assert out == "kept", f"the files are gone: {out!r}"
+    rep.case("pinned: a recreated pod lands on the same node and sees its files", comes_back)
+
+    def not_elsewhere():
+        k.kc("-n", NS, "delete", "pod", "pin-2", "--wait=true", "--timeout=90s")
+        other = [n for n in nodes if n != state["pin_node"]][0]
+        k.apply(app_pod("pin-3", "pin", ["sleep", "600"], node=other))
+        def failed():
+            items = json.loads(events_of("pin-3"))["items"]
+            return [e["message"] for e in items if e.get("reason") == "FailedScheduling"]
+        msgs = k.wait_for("a FailedScheduling event", failed, timeout=60)
+        # The message says which part refused; the volume must be among the reasons.
+        assert any("didn't match PersistentVolume's node affinity" in m for m in msgs), msgs
+        time.sleep(10)
+        assert k.get("-n", NS, "pod", "pin-3")["status"].get("phase") == "Pending", "the pod started on another node"
+        k.kc("-n", NS, "delete", "pod", "pin-3", "--wait=true", "--timeout=90s")
+    rep.case("pinned: a pod forced to another node stays Pending, never gets an empty directory", not_elsewhere)
+
+    def ghost_node():
+        g = json.loads(json.dumps(pvc))
+        g["metadata"]["name"] = "ghost"
+        g["metadata"]["annotations"]["volume.kubernetes.io/selected-node"] = "no-such-node"
+        k.apply(g)
+        k.wait_for("NodeNotReady", lambda: "NodeNotReady" in events_of("ghost"), timeout=40)
+        k.wait_for("the choice is removed", lambda: "volume.kubernetes.io/selected-node" not in
+                   k.get("-n", NS, "pvc", "ghost")["metadata"].get("annotations", {}), timeout=30)
+        assert not k.get("-n", NS, "pvc", "ghost")["spec"].get("volumeName"), "a PV was made for a missing node"
+        k.kc("-n", NS, "delete", "pvc", "ghost", "--wait=true", "--timeout=60s")
+    rep.case("pinned: a chosen node that does not exist gives NodeNotReady and the choice is removed", ghost_node)
+
+    def read_write_once():
+        rwo = json.loads(json.dumps(pvc))
+        rwo["metadata"]["name"] = "shared"
+        rwo["spec"]["accessModes"] = ["ReadWriteOnce"]
+        k.apply(rwo)
+        k.apply(app_pod("sh-1", "shared", ["sh", "-c", "echo one > /d/a; sleep 600"]))
+        k.wait_for("sh-1 running", lambda: running("sh-1"), timeout=150)
+        node = k.get("-n", NS, "pod", "sh-1")["spec"]["nodeName"]
+        k.apply(app_pod("sh-2", "shared", ["sh", "-c", "cat /d/a; sleep 600"]))  # no node chosen by us
+        k.wait_for("sh-2 running", lambda: running("sh-2"), timeout=150)
+        assert k.get("-n", NS, "pod", "sh-2")["spec"]["nodeName"] == node, "the second pod left the pinned node"
+        out = k.wait_for("sh-2 output", lambda: k.kc("-n", NS, "logs", "sh-2").stdout.strip())
+        assert out == "one", f"the second pod does not see the file: {out!r}"
+        pv = k.get("pv", k.get("-n", NS, "pvc", "shared")["spec"]["volumeName"])
+        assert pv["spec"]["accessModes"] == ["ReadWriteOnce"], pv["spec"]["accessModes"]
+        k.kc("-n", NS, "delete", "pod", "sh-1", "sh-2", "--wait=true", "--timeout=90s")
+        k.kc("-n", NS, "delete", "pvc", "shared", "--wait=true", "--timeout=60s")
+        # The floating class must still refuse it (the case of the refused access mode covers RWO there).
+    rep.case("pinned: ReadWriteOnce lets two pods share the volume, both on its node", read_write_once)
+
+    def delete():
+        k.kc("-n", NS, "delete", "pvc", "pin", "--wait=true", "--timeout=60s")
+        k.wait_for("PV gone", lambda: k.kc("get", "pv", state["pin_pv"], check=False).returncode != 0, timeout=60)
+    rep.case("pinned: deleting the PVC removes the PV", delete)
 
 
 def orphan_counted(k, nodes):
@@ -425,7 +550,7 @@ def teardown(k, nodes, procs):
     out = k.kc("get", "pv", "-o", "json", check=False)
     try:
         for pv in json.loads(out.stdout)["items"]:
-            if pv["spec"].get("storageClassName") == CLASS:
+            if pv["spec"].get("storageClassName") in (CLASS, PINNED):
                 k.kc("delete", "pv", pv["metadata"]["name"], "--wait=false", check=False)
     except ValueError:
         pass
@@ -434,7 +559,7 @@ def teardown(k, nodes, procs):
     k.kc("-n", NS, "delete", "pod", "--all", "--wait=true", "--timeout=90s", check=False)
     for n in nodes:
         k.kc("label", "node", n, f"{GROUP}/ready-", check=False)
-    k.kc("delete", "storageclass", CLASS, "--wait=false", check=False)
+    k.kc("delete", "storageclass", CLASS, PINNED, "--wait=false", check=False)
     k.kc("delete", "clusterrolebinding", NS, check=False)
     k.kc("delete", "clusterrole", NS, check=False)
     k.kc("delete", "namespace", NS, "--wait=false", check=False)

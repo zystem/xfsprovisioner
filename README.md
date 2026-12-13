@@ -15,9 +15,13 @@ Use it for data that belongs to one node and may be lost with it: logs that a sh
 reads, caches, scratch space. Every volume has a size that the kernel enforces, so a
 noisy pod cannot fill the node's disk.
 
+The volume stays on the node where its first pod was scheduled. A pod that moves is
+put back on that node, and waits while the node is down; it never gets an empty
+directory on another node (that is the floating class `node-scratch-any`, for caches).
+
 Do not use it for data that must follow a pod to another node, must survive the loss of
 a node, or must be shared by several pods at once. Use a replicated or network
-volume for those. The access mode is `ReadWriteOncePod` only.
+volume for those. The access mode is `ReadWriteOncePod`, or `ReadWriteOnce` for a pinned volume (pods on its node share it).
 
 ## The parts
 
@@ -28,6 +32,8 @@ volume for those. The access mode is `ReadWriteOncePod` only.
  provisioner (Deployment, 2 replicas, one leader)
    makes a local PV: path <basePath>/<ns>_<pvc>_<uid8>,
    nodeAffinity: node label xfsprovisioner.example/ready=true
+                 and, for a class with WaitForFirstConsumer (the default),
+                 kubernetes.io/hostname of the node the first pod was put on
    |
    v
  agent (DaemonSet, one pod per node, privileged)

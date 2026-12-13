@@ -26,6 +26,17 @@ const (
 	// directory exists: "ack.<group>/<node>" = applied limit in bytes.
 	AnnAckPrefix = "ack." + Group + "/"
 
+	// AnnNode is the PV annotation that pins a volume to one node (the node
+	// name). A PV without it is a floating volume: every ready node serves it.
+	AnnNode = Group + "/node"
+
+	// AnnSelectedNode is the standard PVC annotation that the scheduler sets
+	// for a class with volumeBindingMode WaitForFirstConsumer.
+	AnnSelectedNode = "volume.kubernetes.io/selected-node"
+
+	// LabelHostname is the standard node label that a pinned PV selects on.
+	LabelHostname = "kubernetes.io/hostname"
+
 	// AnnProvisionedBy is the standard annotation that marks a PV as made by
 	// an external provisioner.
 	AnnProvisionedBy = "pv.kubernetes.io/provisioned-by"

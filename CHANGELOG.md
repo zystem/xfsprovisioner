@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Changed (breaking)
+
+- **`node-scratch` is now pinned.** Its `volumeBindingMode` is `WaitForFirstConsumer`:
+  the volume is made on the node where the first pod is scheduled, the PV can be used
+  only there, and a pod that moves is put back on that node or waits. Before, the PV
+  could be used on any ready node and a moved pod got an empty directory.
+- A second class, `node-scratch-any` (`Immediate`), keeps the old floating behaviour for
+  caches. The chart makes it unless `floatingStorageClass.create=false`.
+- `node-scratch` accepts `ReadWriteOnce` as well as `ReadWriteOncePod`; several pods on the pinned node share the volume. The floating class stays `ReadWriteOncePod` only.
+- New Event `NodeNotReady`; the provisioner needs `get` on nodes and `patch` on PVCs
+  (the chart's RBAC has them); `--storage-class` takes a comma-separated list.
+
+Upgrading from 0.1.0: `volumeBindingMode` cannot be changed, so delete the class first
+and let `helm upgrade` make it again: `kubectl delete storageclass node-scratch`. PVs
+and PVCs made by 0.1.0 stay, are floating, and keep working. PVCs that you create after
+the upgrade are pinned.
+
 ## 0.1.0 - 2026-12-12
 
 First release. Agent (preflight, directories, project quota, orphan cleanup,
