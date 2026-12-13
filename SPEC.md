@@ -50,7 +50,8 @@ setting in section 9).
 
 Non-goals:
 
-- moving or replicating data between nodes;
+- replicating data, or keeping it when a node is lost (the volume is not highly available);
+  a planned move of one volume by an operator is designed in section 5.5, not built;
 - real `ReadWriteMany`, snapshots, cloning, block volumes;
 - formatting or mounting disks (DirectPV and LINSTOR do that);
 - a CSI driver, or support for `volumeMode: Block`;
@@ -115,6 +116,34 @@ mounted without `prjquota` is used there).
 - Many PVs times many nodes (hundreds of directories per node).
 - The old expand controller: not needed, the design ignores `requests.storage` for the
   quota (section 6.3).
+
+### 4.3 Spike for section 5.5: rsync as a Go library (2026-12-13)
+
+Run on a workstation (not a cluster), with `github.com/gokrazy/rsync` v0.3.12 (BSD, needs
+Go 1.27) between two directories over a loopback TCP connection. The tree had 883 MB in
+21,093 entries: 20,000 small files, 20 files of 40 MB, a sparse file with a 100 MB hole,
+hard links, symbolic links (one points out of the tree, one dangles), a FIFO, odd names,
+modes including setuid, and an extended attribute. The reference was `rsync` 3.2.7 with
+`-aHSX --numeric-ids`, which gives an identical tree.
+
+| Question | Result |
+|---|---|
+| Does the API take our own stream? | Yes: `rsyncd.NewConnection(r, w, name)` with `Server.HandleDaemonConn` for the server, and `Cmd.DialContext` for the client. |
+| Speed | First copy 4.5 s, a pass with no change 0.6 s. |
+| Delta | 1 MiB appended and 64 KiB changed in files of 40 MB: 2.2 MB on the wire (the reference rsync: 1.6 MB). |
+| Interrupted and run again | The tree became identical; no temporary files were left. |
+| Symbolic links, FIFO, sparse file, odd names | Kept. |
+| Hard links | **Lost.** `-H` is accepted and does nothing (`TODO: hard link check` in the library's receiver). |
+| Extended attributes and ACLs | Not supported (rsync protocol 27). |
+| Nanoseconds of mtime, the setuid bit | Lost. |
+| `--numeric-ids`, `--inplace`, `--bwlimit`, `--modify-window` | Not supported. |
+| A change of the same size within the same second of mtime | Missed by the default quick check; found with `--checksum` (2.9 s for 883 MB). |
+
+Not run: ownership (the test ran as a normal user), memory with millions of files, the
+library's own path confinement under attack, and a mix with the original rsync over the
+network. The decision (2026-12-13) is to use the **original rsync, built static, in
+inetd mode** (section 6.9), not the library: lost hard links and attributes without an
+error are worse than an image with C code.
 
 ## 5. Architecture
 
@@ -254,6 +283,91 @@ The agent sets `xfsprovisioner.example/ready=true` on its node only when the pre
 fails it removes the label (or sets `false`) at once. The scheduler then does not put
 new pods with these volumes on that node. Running pods are not evicted.
 
+### 5.5 Flow: move a volume to another node (design, not built)
+
+Status: a design from 2026-12-13, based on the spike in 4.3. **Nothing in this section
+is built or run.** The part that is least certain is the switch of the PV (step 4);
+section 13 lists what must be tried first.
+
+**Why.** A pinned volume (5.1c) stays on its node, and the volume is not highly
+available. Sometimes a person or a balancer (such as `kubik`) wants to move a workload
+to another node on purpose and keep its data on a fast local disk. This is a *planned*
+move of one volume, started by the owner of the PVC. It is not replication: when a node
+is lost before the move, its data is lost with it.
+
+**Who does what.** The caller (a person, a script, `kubik`) sets one annotation and does
+the scaling. `xfsprovisioner` never scales or deletes a workload and has no rights on
+Deployments or StatefulSets. The provisioner holds the state and does the switch; the
+agents of the two nodes move the bytes.
+
+Annotations on the PVC:
+
+| Annotation | Set by | Meaning |
+|---|---|---|
+| `xfsprovisioner.example/move-to` | caller | The target node. Removing it cancels a move that has not switched. |
+| `xfsprovisioner.example/move-state` | provisioner | `copying`, `ready-to-stop`, `final-copy`, `switching`, `done` or `failed: <reason>`. |
+| `xfsprovisioner.example/move-confirm` | caller | Drops the rollback copy at once (after `done`). |
+| `xfsprovisioner.example/move-journal` | provisioner | The new PV as JSON, written before the old PV is replaced. |
+
+On the PV: `xfsprovisioner.example/moved-from=<node>:<directory>:<old PV UID>`, and
+`xfsprovisioner.example/move-source-idle` (written by the agent of the source node:
+no pod of this node uses the PVC, with the time since when).
+
+Steps:
+
+1. **Accept.** Only a pinned PV can move. The target node must exist, be `ready=true`
+   and differ from the source; it must have free space for the limit after
+   `minFreePercent`; no other move of this PV may run. Otherwise `move-state` becomes
+   `failed: <reason>`, the Event `MoveRefused` is written and nothing changes.
+2. **`copying`.** The agent of the target node makes the directory with the same
+   project limit and an *incoming* marker (`incoming:<old PV UID>`), then pulls the data
+   from the agent of the source node with rsync (section 6.9), `movePasses` times
+   (default 2), while the pod keeps running. The passes only make the last one short.
+   Then `move-state` is `ready-to-stop` and the Event `MoveReadyToStop` is written.
+3. **Stop and `final-copy`.** The caller scales the workload to 0. When the source agent
+   has seen no pod use the PVC for `moveQuiet` (default 15 s) it writes
+   `move-source-idle`, then **renames the directory to `<directory>.moved`**. A pod that
+   starts on the old node after this finds no path and waits instead of writing to stale
+   data. The target agent then does one more pass with `--checksum` (the quick check
+   misses a same-size change in the same second, 4.3) and `--delete`. If a pod used the
+   PVC again before the rename, the move goes back to `ready-to-stop`.
+4. **`switching`** (provisioner). The affinity of a PV cannot be changed and a PVC cannot
+   be bound to another PV, so the PV is replaced by one of the same name:
+   1. write the new PV to `move-journal`: the same name and `claimRef`, `nodeAffinity`
+      with `kubernetes.io/hostname` of the target node and `ready=true`, the annotation
+      `xfsprovisioner.example/node` set to the target, and `moved-from`;
+   2. set `persistentVolumeReclaimPolicy: Retain` on the old PV, so that nothing removes
+      data when it goes;
+   3. delete the old PV and remove its finalizers; wait until it is gone;
+   4. create the new PV from the journal. The PVC refers to the PV by name, so it is
+      `Bound` again at once (it may show `Lost` for a moment; no pod runs).
+
+   Every step is idempotent and reads its state from the cluster: a new leader that finds
+   a journal and no PV creates it, and one that finds the old PV with `Retain` goes on.
+   No data is deleted at any step, so the only thing that is not undone is the metadata,
+   and it can be rebuilt from the journal.
+5. **`done`.** The target agent sees the PV with `moved-from`, writes the UID of the new
+   PV into the marker of the incoming directory and writes its ack. The provisioner
+   removes `move-to` and sets `move-state: done` and the Event `MoveDone`. The caller may
+   scale up; the scheduler puts the pod on the target node.
+6. **Rollback copy.** The directory `<directory>.moved` stays on the source node, with
+   its limit, for `rollbackTTL` (a StorageClass parameter, default 24 h). The agent does
+   not take it for an orphan while a PV has `moved-from` that names it. The caller can
+   move the volume back with `move-to: <old node>`: the kept directory is the base, so
+   only the difference travels. `move-confirm`, or the end of `rollbackTTL`, makes the
+   provisioner remove `moved-from`; the directory then goes by the normal rule
+   (`orphanTTL`, 6.5).
+7. **Cancel.** Removing `move-to` before step 4 stops the move. The source stays as it
+   was (the rename of step 3 is undone); the incoming directory goes after `orphanTTL`.
+   After step 4 there is no cancel; use the move back of step 6.
+
+New Events: `MoveStarted`, `MoveReadyToStop`, `MoveDone`, `MoveRefused`, `MoveFailed`.
+New metrics: `xfsprovisioner_move_state{pvc,state}`, `xfsprovisioner_move_bytes_total`,
+`xfsprovisioner_move_duration_seconds`, `xfsprovisioner_kept_volumes` and
+`xfsprovisioner_kept_volume_age_seconds` (kept rollback copies take disk space; an alert
+fires when one is older than `rollbackTTL`). New StorageClass parameters: `movePasses`,
+`moveQuiet`, `rollbackTTL`, `moveBandwidth` (default: no limit).
+
 ## 6. Components
 
 ### 6.1 Language and layout
@@ -344,7 +458,40 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
 
 - Leader election (a Lease). One replica is enough; two are allowed.
 - Watches PVCs of its class. No other cluster-wide work.
-- Does not know the nodes; it only reads the node label and the ack annotations.
+- Reads the node label and the ack annotations. For a pinned class it also reads the
+  one node that the scheduler chose (5.1c).
+
+### 6.9 Move transport (design, section 5.5; not built)
+
+- **Program.** The original `rsync`, built static from a pinned source tarball whose
+  signature is checked, copied into the agent image next to the agent (the image stays
+  `scratch`). The agent starts it with an argument list, never through a shell. The
+  GPL-3.0 text and the offer of the source go into the image and the repository; the
+  SBOM and the VEX document list it. Its version is pinned, and its CVEs are watched by
+  the weekly workflow (open question 13 in section 13).
+- **No listening rsync.** The source agent starts `rsync --daemon` in inetd mode for
+  each accepted connection, with the connection as its standard input and output and a
+  configuration it writes for this move: one module whose path is the directory of this
+  PV, `read only = yes`, `use chroot = yes`, `numeric ids = yes`, `max connections = 1`,
+  a timeout, and `refuse options` for everything that is not read. Nothing listens
+  except the agent's own TLS port.
+- **Between the agents.** The target agent runs the `rsync` client with
+  `--rsh=<the agent binary in rsh mode>` and `<node>::<module>`; the agent binary opens
+  the TLS connection to the source agent and bridges its standard input and output. So
+  the client needs no local socket either.
+- **Who may ask.** The TLS server certificate is made by the source agent at start and
+  its fingerprint is published in an annotation of the Node, so the client pins it. The
+  client sends a projected ServiceAccount token with the audience
+  `xfsprovisioner-move`; the source agent asks the API server to review it
+  (`tokenreviews`, `create`) and accepts it only for the ServiceAccount of the agent,
+  from the node that `move-to` names, for the PV that has `move-to` set to that node,
+  and only in the states `copying` and `final-copy`.
+- **The receiver runs as root** and writes into a directory whose content is chosen by
+  the tenant. It must not follow a link out of the incoming directory. How to confine it
+  is open question 9 in section 13; hostile trees (links to `..`, links replaced during
+  the pass, device nodes) are part of the test plan.
+- **Options.** `-aHSX --numeric-ids --delete --partial`, and `--checksum` on the last
+  pass; `--bwlimit` from `moveBandwidth`.
 
 ### 6.8 StorageClass parameters
 
@@ -387,13 +534,15 @@ over 1, requested differs from applied for over 5 minutes, orphans past TTL.
 ## 8. Security
 
 - The agent needs rights to the host file system and to `quotactl`: start with
-  `privileged: true`, then try to drop to capabilities (4.3). Its namespace is labelled
+  `privileged: true`, then try to drop to capabilities (4.2). Its namespace is labelled
   `pod-security.kubernetes.io/enforce: privileged`. The provisioner runs as
   non-root with the `restricted` profile.
 - RBAC, agent: `get,list,watch` on PersistentVolumes, PersistentVolumeClaims, Pods (its own node's, for unused volumes);
   `patch` on PersistentVolumes (annotations only) and Nodes (labels only); `create` on
-  Events. Provisioner: PVs and PVCs full, StorageClasses `get,list,watch`, Leases,
-  Events.
+  Events. Provisioner: PVs full, PVCs `get,list,watch,patch` (it removes the scheduler's
+  node choice, 5.1c), Nodes `get,list`, StorageClasses `get,list,watch`, Leases, Events.
+  The move (5.5) adds `create` on `tokenreviews` for the agent, and `patch` on its own
+  Node's annotations.
 - Directory permissions are the only isolation between volumes on a node; the doc says
   so. Workloads may use `hostPath` anyway, so this is no weaker than today.
 - Images: signed, SBOM, no shell, no package manager.
@@ -421,8 +570,10 @@ over 1, requested differs from applied for over 5 minutes, orphans past TTL.
 | Agent down on a node | Existing directories keep their quota (kernel). New PVs have no directory there until it returns; the pod waits in `ContainerCreating`. The label may go stale: `ready` is not removed by a dead agent. A controller-side expiry of `ready` is an open question (section 13). |
 | Quota fails on a node | `ready` removed within one preflight interval. Nothing is evicted. |
 | Quota exceeded by an app | Writes get `ENOSPC`; reading is not affected. The app must rotate. |
-| Pod moves to another node | It sees an empty directory. Old files stay on the old node. |
-| Second pod uses the same PVC | `Pending` (RWOP). A Deployment needs `strategy: Recreate`; a StatefulSet does not. |
+| Pod is recreated or moves | A pinned volume (the default class): the pod goes back to the node of its volume, or stays `Pending` while that node is down or not `ready`; it never gets an empty directory elsewhere. A floating volume (`node-scratch-any`): an empty directory on the new node, old files stay on the old node. |
+| Second pod uses the same PVC | `Pending` with `ReadWriteOncePod`: a Deployment needs `strategy: Recreate`, a StatefulSet does not. With `ReadWriteOnce` on a pinned volume the pods share it on its node. |
+| Node lost | Its pinned volumes are lost with it; their pods stay `Pending`. To go on, delete the PVC and the pod: the new PVC is made on the node the scheduler chooses, and it is empty. |
+| A move fails (5.5) | Before step 4 of 5.5 the source is unchanged; the incoming directory goes after `orphanTTL`. After it, the data is on the target and the old copy is kept for `rollbackTTL`. |
 | PVC deleted | Directory removed after `orphanTTL` on every node. |
 | Provisioner down | Existing volumes work. New PVCs wait. |
 | File system full | The probe and `minFreePercent` flip `ready`; usage metrics alert. |
@@ -485,6 +636,19 @@ the result file is checked as well as the exit code; test ports are below 32768.
    a per-volume layout (`<basePath>/*/*.json`). Who changes the shipper configs, and
    in what order?
 8. Default quota size per app, and the node reserve (`minFreePercent`).
+9. How is the receiver of a move confined to the incoming directory? Candidates: run the
+   `rsync` client in a private mount namespace and `chroot` that holds only the incoming
+   directory and the binary; or check each path ourselves. Hostile trees must be tried.
+10. Does a PVC stay `Bound` when its PV is deleted and made again with the same name and
+    `claimRef` (step 4 of 5.5)? This is a known manual procedure for local volumes but it
+    has not been run here. It is the first thing to try on a cluster.
+11. Does the projected ServiceAccount token carry the name of the node of its pod, so that
+    the source agent can tell which node asks? If not, the node must be proved another
+    way (for example a per-move secret).
+12. How do agents reach each other: `hostPort` on the DaemonSet, or `hostNetwork`? Which
+    port, and what NetworkPolicy fits?
+13. Pin and watch the `rsync` version (its CVEs are not seen by `govulncheck`); what the
+    weekly workflow checks, and how the GPL obligations are met in the images.
 
 ## 14. Rollout
 
