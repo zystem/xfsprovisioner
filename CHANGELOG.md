@@ -10,6 +10,7 @@
   could be used on any ready node and a moved pod got an empty directory.
 - A second class, `node-scratch-any` (`Immediate`), keeps the old floating behaviour for
   caches. The chart makes it unless `floatingStorageClass.create=false`.
+- `node-scratch` accepts `ReadWriteOnce` as well as `ReadWriteOncePod`; several pods on the pinned node share the volume. The floating class stays `ReadWriteOncePod` only.
 - New Event `NodeNotReady`; the provisioner needs `get` on nodes and `patch` on PVCs
   (the chart's RBAC has them); `--storage-class` takes a comma-separated list.
 

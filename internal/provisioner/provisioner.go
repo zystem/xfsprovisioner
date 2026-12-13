@@ -63,15 +63,16 @@ func (p *Provisioner) SyncPVC(ctx context.Context, pvc *corev1.PersistentVolumeC
 		p.count("refused")
 		return nil
 	}
-	if err := provision.Check(pvc, params); err != nil {
+	// WaitForFirstConsumer pins the volume to the node the scheduler chose;
+	// Immediate makes a floating volume that every ready node serves.
+	pinned := sc.VolumeBindingMode != nil && *sc.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer
+	if err := provision.Check(pvc, params, pinned); err != nil {
 		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "%v", err)
 		p.count("refused")
 		return nil
 	}
-	// WaitForFirstConsumer pins the volume to the node the scheduler chose;
-	// Immediate makes a floating volume that every ready node serves.
 	var pin *provision.Pin
-	if sc.VolumeBindingMode != nil && *sc.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer {
+	if pinned {
 		node := pvc.Annotations[api.AnnSelectedNode]
 		if node == "" {
 			return nil // the scheduler has not chosen yet; the PVC changes when it does

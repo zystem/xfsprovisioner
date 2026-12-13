@@ -121,14 +121,42 @@ func TestCheckRefusals(t *testing.T) {
 		},
 	}
 	for n, m := range cases {
-		if err := Check(pvc(m), params); err == nil {
+		if err := Check(pvc(m), params, false); err == nil {
 			t.Errorf("%s: accepted", n)
 		}
 	}
 	p := params
 	p.MaxVolumeSize = 50 << 20
-	if err := Check(pvc(nil), p); err == nil || !strings.Contains(err.Error(), "maximum") {
+	if err := Check(pvc(nil), p, false); err == nil || !strings.Contains(err.Error(), "maximum") {
 		t.Errorf("a size above maxVolumeSize: %v", err)
+	}
+}
+
+func TestReadWriteOnceOnlyForPinned(t *testing.T) {
+	rwo := pvc(func(c *corev1.PersistentVolumeClaim) {
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	})
+	if err := Check(rwo, params, false); err == nil {
+		t.Error("ReadWriteOnce accepted for a floating volume")
+	}
+	if err := Check(rwo, params, true); err != nil {
+		t.Errorf("ReadWriteOnce refused for a pinned volume: %v", err)
+	}
+	both := pvc(func(c *corev1.PersistentVolumeClaim) {
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce, corev1.ReadWriteOncePod}
+	})
+	many := pvc(func(c *corev1.PersistentVolumeClaim) {
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}
+	})
+	for n, c := range map[string]*corev1.PersistentVolumeClaim{"two modes": both, "ReadWriteMany": many} {
+		if err := Check(c, params, true); err == nil {
+			t.Errorf("%s accepted", n)
+		}
+	}
+	// The PV offers exactly what the claim asks, or it would never be bound.
+	pv, err := NewPV(rwo, &metav1.ObjectMeta{Name: "c"}, params, &Pin{Node: "n", Hostname: "n"})
+	if err != nil || len(pv.Spec.AccessModes) != 1 || pv.Spec.AccessModes[0] != corev1.ReadWriteOnce {
+		t.Errorf("%v %+v", err, pv)
 	}
 }
 

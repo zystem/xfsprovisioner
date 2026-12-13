@@ -509,6 +509,26 @@ def pinned_scenarios(k, nodes, rep, state):
         k.kc("-n", NS, "delete", "pvc", "ghost", "--wait=true", "--timeout=60s")
     rep.case("pinned: a chosen node that does not exist gives NodeNotReady and the choice is removed", ghost_node)
 
+    def read_write_once():
+        rwo = json.loads(json.dumps(pvc))
+        rwo["metadata"]["name"] = "shared"
+        rwo["spec"]["accessModes"] = ["ReadWriteOnce"]
+        k.apply(rwo)
+        k.apply(app_pod("sh-1", "shared", ["sh", "-c", "echo one > /d/a; sleep 600"]))
+        k.wait_for("sh-1 running", lambda: running("sh-1"), timeout=150)
+        node = k.get("-n", NS, "pod", "sh-1")["spec"]["nodeName"]
+        k.apply(app_pod("sh-2", "shared", ["sh", "-c", "cat /d/a; sleep 600"]))  # no node chosen by us
+        k.wait_for("sh-2 running", lambda: running("sh-2"), timeout=150)
+        assert k.get("-n", NS, "pod", "sh-2")["spec"]["nodeName"] == node, "the second pod left the pinned node"
+        out = k.wait_for("sh-2 output", lambda: k.kc("-n", NS, "logs", "sh-2").stdout.strip())
+        assert out == "one", f"the second pod does not see the file: {out!r}"
+        pv = k.get("pv", k.get("-n", NS, "pvc", "shared")["spec"]["volumeName"])
+        assert pv["spec"]["accessModes"] == ["ReadWriteOnce"], pv["spec"]["accessModes"]
+        k.kc("-n", NS, "delete", "pod", "sh-1", "sh-2", "--wait=true", "--timeout=90s")
+        k.kc("-n", NS, "delete", "pvc", "shared", "--wait=true", "--timeout=60s")
+        # The floating class must still refuse it (the case of the refused access mode covers RWO there).
+    rep.case("pinned: ReadWriteOnce lets two pods share the volume, both on its node", read_write_once)
+
     def delete():
         k.kc("-n", NS, "delete", "pvc", "pin", "--wait=true", "--timeout=60s")
         k.wait_for("PV gone", lambda: k.kc("get", "pv", state["pin_pv"], check=False).returncode != 0, timeout=60)

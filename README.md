@@ -21,7 +21,7 @@ directory on another node (that is the floating class `node-scratch-any`, for ca
 
 Do not use it for data that must follow a pod to another node, must survive the loss of
 a node, or must be shared by several pods at once. Use a replicated or network
-volume for those. The access mode is `ReadWriteOncePod` only.
+volume for those. The access mode is `ReadWriteOncePod`, or `ReadWriteOnce` for a pinned volume (pods on its node share it).
 
 ## The parts
 

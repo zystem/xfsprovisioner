@@ -189,6 +189,12 @@ DirectPV.
   that node only.
 - A PV without the annotation is floating, as before. PVs made by 0.1.0 therefore keep
   working. The class `node-scratch-any` (`Immediate`) makes floating PVs for caches.
+- **Access modes.** A pinned PV accepts exactly one of `ReadWriteOnce` and
+  `ReadWriteOncePod` (the PV offers the mode the claim asks for, or it is never
+  bound). With `ReadWriteOnce` every pod of the claim runs on the pinned node and shares
+  the directory and its limit; a Deployment can roll. A floating PV stays
+  `ReadWriteOncePod` only: its directories differ per node, so `ReadWriteOnce` would be
+  untrue. `ReadWriteMany` and several modes are refused.
 - One agent serves both classes (`--storage-class=a,b`); their parameters must be equal.
 - `volumeBindingMode` of a StorageClass is immutable. An upgrade from 0.1.0 deletes the
   old class first (CHANGELOG). Existing PVs and PVCs are not touched.

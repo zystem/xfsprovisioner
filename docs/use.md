@@ -19,8 +19,15 @@ A write past the limit fails with `ENOSPC` (not `EDQUOT`). The app must rotate i
 
 ## Deployment
 
-The access mode is `ReadWriteOncePod`, so a second pod on the same PVC stays
-`Pending`. A Deployment must use `strategy: Recreate`.
+The access mode decides what a second pod on the same PVC does:
+
+- `ReadWriteOncePod` (any class): the second pod stays `Pending`. A Deployment must use
+  `strategy: Recreate`.
+- `ReadWriteOnce` (only a class with `WaitForFirstConsumer`, so `node-scratch`): the
+  volume is on one node, and all pods that use it run on that node and share the
+  directory and its limit. A Deployment may use `RollingUpdate`. The floating class
+  refuses it with an Event, because a floating volume has a different directory on
+  every node.
 
 ## StatefulSet
 

@@ -300,7 +300,7 @@ func TestChosenNodeNotReadyClearsTheChoice(t *testing.T) {
 func TestWaitForFirstConsumerRefusesABadClaimBeforeTheChoice(t *testing.T) {
 	p, cs, rec := newP(wffc(sclass(api.ProvisionerName, okParams)))
 	err := p.SyncPVC(context.Background(), claim(func(c *corev1.PersistentVolumeClaim) {
-		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}
 	}))
 	if err != nil || len(pvs(cs)) != 0 || !strings.Contains(events(rec), "ProvisioningFailed") {
 		t.Errorf("err=%v", err)
@@ -322,5 +322,24 @@ func TestPinnedWaitsForOneAck(t *testing.T) {
 	}
 	if got := p.missingAcks(context.Background(), "pv"); len(got) != 0 {
 		t.Errorf("missing %v after the ack of the pinned node", got)
+	}
+}
+
+func TestPinnedAcceptsReadWriteOnceAndFloatingDoesNot(t *testing.T) {
+	rwo := func(c *corev1.PersistentVolumeClaim) {
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}
+	p, cs, _ := newP(wffc(sclass(api.ProvisionerName, okParams)), mkNode("w2", "true"))
+	c := claim(rwo)
+	c.Annotations[api.AnnSelectedNode] = "w2"
+	if err := p.SyncPVC(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if l := pvs(cs); len(l) != 1 || l[0].Spec.AccessModes[0] != corev1.ReadWriteOnce {
+		t.Fatalf("%+v", l)
+	}
+	p, cs, rec := newP(sclass(api.ProvisionerName, okParams))
+	if err := p.SyncPVC(context.Background(), claim(rwo)); err != nil || len(pvs(cs)) != 0 || !strings.Contains(events(rec), "ReadWriteOncePod") {
+		t.Errorf("floating accepted ReadWriteOnce: err=%v", err)
 	}
 }
