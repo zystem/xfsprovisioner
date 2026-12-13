@@ -9,13 +9,15 @@ line here. "Required" means the chart refuses to render without it.
 | `image.tag` | chart `appVersion` | Image tag; pin a digest (`0.1.0@sha256:...`) in production. |
 | `image.pullPolicy` | `IfNotPresent` | |
 | `image.pullSecrets` | `[]` | |
-| `storageClass.create` | `true` | Make the StorageClass. |
-| `storageClass.name` | `node-scratch` | Also passed to the agents as `--storage-class`. |
+| `storageClass.create` | `true` | Make the pinned StorageClass (`WaitForFirstConsumer`). |
+| `storageClass.name` | `node-scratch` | The pinned class. Also passed to the agents as `--storage-class`. |
 | `storageClass.isDefault` | `false` | Mark it as the default class. Think twice: a PVC without a class then needs the annotation. |
 | `storageClass.parameters.basePath` | required | See [storageclass.md](storageclass.md). Must be inside `agent.hostPath`. |
 | `storageClass.parameters.mode` | `0770` | |
 | `storageClass.parameters.uid` | `0` | |
 | `storageClass.parameters.gid` | `0` | |
+| `floatingStorageClass.create` | `true` | Make the second, floating class (`Immediate`) with the same parameters. |
+| `floatingStorageClass.name` | `node-scratch-any` | Its name; passed to the agents after `storageClass.name`. |
 | `agent.hostPath` | required | Where the XFS volume is mounted on the node; mounted at the same path in the pod. |
 | `agent.interval` | `30s` | `--interval`. |
 | `agent.minFreePercent` | `10` | `--min-free-percent`. |

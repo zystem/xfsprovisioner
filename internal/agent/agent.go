@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -42,10 +43,13 @@ const minUnused = class.MinOrphanTTL
 type Agent struct {
 	Node      string
 	ClassName string
-	Params    class.Params
-	Client    kubernetes.Interface
-	Volumes   Volumes
-	Events    record.EventRecorder
+	// AlsoClasses are more classes that this agent serves. Their parameters
+	// must be the same as those of ClassName (the program checks it).
+	AlsoClasses []string
+	Params      class.Params
+	Client      kubernetes.Interface
+	Volumes     Volumes
+	Events      record.EventRecorder
 	// FSSize is the size of the file system in bytes, for the percent form of
 	// maxVolumeSize.
 	FSSize func() uint64
@@ -103,9 +107,17 @@ type Result struct {
 	Stats   Stats
 }
 
-// Mine says whether a PV belongs to this add-on and is alive.
+func (a *Agent) serves(class string) bool {
+	return class == a.ClassName || slices.Contains(a.AlsoClasses, class)
+}
+
+// Mine says whether a PV belongs to this add-on, is alive and is for this node:
+// a PV pinned to another node is none of this agent's business.
 func (a *Agent) Mine(pv *corev1.PersistentVolume) bool {
-	if pv.Spec.StorageClassName != a.ClassName || pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName {
+	if !a.serves(pv.Spec.StorageClassName) || pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName {
+		return false
+	}
+	if n := pv.Annotations[api.AnnNode]; n != "" && n != a.Node {
 		return false
 	}
 	if pv.DeletionTimestamp != nil || pv.Status.Phase == corev1.VolumeReleased || pv.Status.Phase == corev1.VolumeFailed {

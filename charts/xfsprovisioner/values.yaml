@@ -12,7 +12,9 @@ image:
   pullSecrets: []
 
 storageClass:
-  # Make the StorageClass. Its parameters are read by the agents once at start.
+  # Make the StorageClass. The volume is made on the node where the first pod is
+  # scheduled (WaitForFirstConsumer) and stays there. Its parameters are read by the
+  # agents once at start.
   create: true
   name: node-scratch
   isDefault: false
@@ -27,6 +29,13 @@ storageClass:
     # orphanTTL: "15m"
     # maxFileAge: "168h"
     # ackWait: "10s"
+
+# A second class whose volumes float: the volume exists on every ready node and a pod
+# gets an empty directory on the node where it runs. It uses the parameters above.
+# For caches and scratch space that need no data to follow the pod.
+floatingStorageClass:
+  create: true
+  name: node-scratch-any
 
 agent:
   # Required. Where the XFS volume is mounted on the node, for example

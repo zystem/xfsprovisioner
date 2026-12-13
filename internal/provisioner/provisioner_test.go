@@ -128,13 +128,6 @@ func TestRefusalsGiveAnEventAndNoPV(t *testing.T) {
 	if err := p.SyncPVC(context.Background(), claim(nil)); err != nil || len(pvs(cs)) != 0 || !strings.Contains(events(rec), "basePath") {
 		t.Error("bad class parameters")
 	}
-	sc := sclass(api.ProvisionerName, okParams)
-	wf := storagev1.VolumeBindingWaitForFirstConsumer
-	sc.VolumeBindingMode = &wf
-	p, cs, rec = newP(sc)
-	if err := p.SyncPVC(context.Background(), claim(nil)); err != nil || len(pvs(cs)) != 0 || !strings.Contains(events(rec), "Immediate") {
-		t.Error("WaitForFirstConsumer accepted")
-	}
 }
 
 func TestPVOfAnotherClaimIsAnError(t *testing.T) {
@@ -146,13 +139,9 @@ func TestPVOfAnotherClaimIsAnError(t *testing.T) {
 	}
 }
 
-func node(name, ready string) *corev1.Node {
-	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{api.LabelReady: ready}}}
-}
-
 func TestAckWaitCompletesWhenAllReadyNodesAck(t *testing.T) {
 	params := map[string]string{"basePath": "/b", "ackWait": "5s"}
-	p, cs, rec := newP(sclass(api.ProvisionerName, params), node("n1", "true"), node("n2", "true"), node("n3", "false"))
+	p, cs, rec := newP(sclass(api.ProvisionerName, params), mkNode("n1", "true"), mkNode("n2", "true"), mkNode("n3", "false"))
 	go func() { // agents answer a little later
 		for i := 0; i < 400; i++ {
 			time.Sleep(5 * time.Millisecond)
@@ -181,7 +170,7 @@ func TestAckWaitCompletesWhenAllReadyNodesAck(t *testing.T) {
 
 func TestAckWaitEndsWithAWarningNotAnError(t *testing.T) {
 	params := map[string]string{"basePath": "/b", "ackWait": "100ms"}
-	p, _, rec := newP(sclass(api.ProvisionerName, params), node("n1", "true"), node("n2", "true"))
+	p, _, rec := newP(sclass(api.ProvisionerName, params), mkNode("n1", "true"), mkNode("n2", "true"))
 	start := time.Now()
 	if err := p.SyncPVC(context.Background(), claim(nil)); err != nil {
 		t.Fatalf("a missing ack is not an error: %v", err)
@@ -226,5 +215,112 @@ func TestSyncPVDeletesReleased(t *testing.T) {
 	p, _, _ := newP(nil)
 	if err := p.SyncPV(context.Background(), mk(corev1.VolumeReleased, corev1.PersistentVolumeReclaimDelete, api.ProvisionerName)); err != nil {
 		t.Errorf("missing PV: %v", err)
+	}
+}
+
+func wffc(sc *storagev1.StorageClass) *storagev1.StorageClass {
+	m := storagev1.VolumeBindingWaitForFirstConsumer
+	sc.VolumeBindingMode = &m
+	return sc
+}
+
+func mkNode(name, ready string) *corev1.Node {
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{api.LabelHostname: name + ".h"}}}
+	if ready != "" {
+		n.Labels[api.LabelReady] = ready
+	}
+	return n
+}
+
+func chosen(name string) func(*corev1.PersistentVolumeClaim) {
+	return func(c *corev1.PersistentVolumeClaim) { c.Annotations[api.AnnSelectedNode] = name }
+}
+
+func TestWaitForFirstConsumerPinsToTheChosenNode(t *testing.T) {
+	p, cs, _ := newP(wffc(sclass(api.ProvisionerName, okParams)), mkNode("w2", "true"))
+	// The scheduler has not chosen: nothing is made, nothing is said.
+	if err := p.SyncPVC(context.Background(), claim(nil)); err != nil || len(pvs(cs)) != 0 {
+		t.Fatalf("before the choice: err=%v pvs=%d", err, len(pvs(cs)))
+	}
+	if err := p.SyncPVC(context.Background(), claim(chosen("w2"))); err != nil {
+		t.Fatal(err)
+	}
+	l := pvs(cs)
+	if len(l) != 1 || l[0].Annotations[api.AnnNode] != "w2" {
+		t.Fatalf("%+v", l)
+	}
+	found := false
+	for _, e := range l[0].Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions {
+		found = found || (e.Key == api.LabelHostname && e.Values[0] == "w2.h")
+	}
+	if !found {
+		t.Errorf("no hostname term: %+v", l[0].Spec.NodeAffinity)
+	}
+}
+
+func TestImmediateStaysFloating(t *testing.T) {
+	p, cs, _ := newP(sclass(api.ProvisionerName, okParams))
+	if err := p.SyncPVC(context.Background(), claim(chosen("w2"))); err != nil {
+		t.Fatal(err)
+	}
+	l := pvs(cs)
+	if len(l) != 1 || l[0].Annotations[api.AnnNode] != "" {
+		t.Fatalf("%+v", l)
+	}
+}
+
+func TestChosenNodeNotReadyClearsTheChoice(t *testing.T) {
+	for name, n := range map[string]*corev1.Node{"label false": mkNode("w2", "false"), "no label": mkNode("w2", ""), "gone": nil} {
+		var objs []runtime.Object
+		if n != nil {
+			objs = append(objs, n)
+		}
+		pvc := claim(chosen("w2"))
+		objs = append(objs, pvc)
+		p, cs, rec := newP(wffc(sclass(api.ProvisionerName, okParams)), objs...)
+		if err := p.SyncPVC(context.Background(), pvc); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(pvs(cs)) != 0 {
+			t.Errorf("%s: made a PV", name)
+		}
+		got, err := cs.CoreV1().PersistentVolumeClaims("app").Get(context.Background(), "logs", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, still := got.Annotations[api.AnnSelectedNode]; still {
+			t.Errorf("%s: the scheduler's choice was not cleared", name)
+		}
+		if !strings.Contains(events(rec), "NodeNotReady") {
+			t.Errorf("%s: no event", name)
+		}
+	}
+}
+
+func TestWaitForFirstConsumerRefusesABadClaimBeforeTheChoice(t *testing.T) {
+	p, cs, rec := newP(wffc(sclass(api.ProvisionerName, okParams)))
+	err := p.SyncPVC(context.Background(), claim(func(c *corev1.PersistentVolumeClaim) {
+		c.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	}))
+	if err != nil || len(pvs(cs)) != 0 || !strings.Contains(events(rec), "ProvisioningFailed") {
+		t.Errorf("err=%v", err)
+	}
+}
+
+func TestPinnedWaitsForOneAck(t *testing.T) {
+	p, cs, _ := newP(wffc(sclass(api.ProvisionerName, okParams)), mkNode("w2", "true"), mkNode("w3", "true"))
+	pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv", Annotations: map[string]string{api.AnnNode: "w2"}}}
+	if _, err := cs.CoreV1().PersistentVolumes().Create(context.Background(), pv, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.missingAcks(context.Background(), "pv"); len(got) != 1 || got[0] != "w2" {
+		t.Errorf("missing %v, want only the pinned node", got)
+	}
+	pv.Annotations[api.AckKey("w2")] = "1"
+	if _, err := cs.CoreV1().PersistentVolumes().Update(context.Background(), pv, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.missingAcks(context.Background(), "pv"); len(got) != 0 {
+		t.Errorf("missing %v after the ack of the pinned node", got)
 	}
 }

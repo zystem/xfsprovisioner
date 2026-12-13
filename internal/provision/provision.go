@@ -50,8 +50,15 @@ func Check(pvc *corev1.PersistentVolumeClaim, p class.Params) error {
 	return err
 }
 
-// NewPV builds the PV of section 5.1. The PV is bound to the PVC at once.
-func NewPV(pvc *corev1.PersistentVolumeClaim, sc *metav1.ObjectMeta, p class.Params) (*corev1.PersistentVolume, error) {
+// Pin says which node a PV belongs to. nil means a floating volume.
+type Pin struct {
+	Node     string // the name of the node, for the agent
+	Hostname string // the value of its kubernetes.io/hostname label
+}
+
+// NewPV builds the PV of section 5.1. The PV is bound to the PVC at once. With
+// a pin the PV can be used only on that node and only while it is ready.
+func NewPV(pvc *corev1.PersistentVolumeClaim, sc *metav1.ObjectMeta, p class.Params, pin *Pin) (*corev1.PersistentVolume, error) {
 	if err := Check(pvc, p); err != nil {
 		return nil, err
 	}
@@ -88,6 +95,13 @@ func NewPV(pvc *corev1.PersistentVolumeClaim, sc *metav1.ObjectMeta, p class.Par
 				}}}},
 			}},
 		},
+	}
+	if pin != nil {
+		pv.Annotations[api.AnnNode] = pin.Node
+		term := &pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0]
+		term.MatchExpressions = append(term.MatchExpressions, corev1.NodeSelectorRequirement{
+			Key: api.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{pin.Hostname},
+		})
 	}
 	return pv, nil
 }

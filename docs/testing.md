@@ -10,7 +10,7 @@ exit code is the verdict and the XML is read as well.
 | Code checks (gofmt, `go vet`, staticcheck, govulncheck) | `tools/code_checks.py` | Go, a network the first time | `results/code_checks.xml` |
 | Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
-| End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 13 minutes (the real 10 minute `orphanTTL`) | `results/cluster_e2e.xml` |
+| End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases, about 3 minutes | `results/cluster_e2e.xml` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
 | All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
 | Docs tests | `tools/doc_test.py` | Go, Helm | `results/doc_tests.xml` |
@@ -35,7 +35,24 @@ On a Talos 1.14.2 test cluster with Kubernetes 1.37.1, three workers, the user v
 - The images build (31 MB each, `scratch`); the chart passes `helm lint`, `kubeconform`
   and a server-side dry run.
 
+## What was run for pinned volumes (2026-12-13)
+
+On the cluster of 2026-12-11 (Kubernetes 1.37.1, three workers), with the binaries of the
+branch run from busybox pods, as above. `tools/cluster_e2e.py` in full: 24 cases (the 16 floating ones of 2026-12-11 still pass, plus 8 pinned), 0 failed. The pinned cases:
+They cover: no PV before a pod is scheduled; the PV names the chosen node (annotation
+and `kubernetes.io/hostname`) and keeps `ready=true`; only that agent makes the
+directory and writes an ack, on the other two nodes there is no directory; the quota
+(`ENOSPC`, `df` shows 8 MiB); a recreated pod lands on the same node and reads its file;
+a pod forced to another node stays `Pending` ("didn't match PersistentVolume's node
+affinity"); a chosen node that does not exist gives `NodeNotReady` and the scheduler's
+annotation is removed; deleting the PVC removes the PV.
+
 ## What was not run
+
+- Pinned volumes with the images and the chart installed in a cluster, a node that is
+  down while its pod waits, a node whose preflight fails after a pod was chosen, and an
+  upgrade from 0.1.0 (delete the class, `helm upgrade`).
+
 
 - The programs from the built images in a cluster (the end-to-end test runs the
   binaries from busybox pods). The images are not pushed anywhere.

@@ -8,7 +8,7 @@ with two dashes; Go accepts one or two. A change of a flag needs a restart of th
 | Flag | Default | Meaning |
 |---|---|---|
 | `--node-name` | `$NODE_NAME` | Name of this node. Required (the chart sets it from the downward API). |
-| `--storage-class` | `node-scratch` | The StorageClass whose PVs this agent serves. Its parameters are read once at start. |
+| `--storage-class` | `node-scratch` | The StorageClass whose PVs this agent serves; several names may be separated by commas (the chart passes the pinned and the floating class). Their parameters are read once at start and must be the same. |
 | `--base-path` | none | Only with `--once`: the directory to check. |
 | `--expected-mountpoint` | not checked | Mount point of the volume that must hold the base path. Detects a pod that started before the volume was mounted (`stale_mount`). |
 | `--min-free-percent` | `10` | Least free space of the file system, in percent. `0` turns the check off. Below it the node is not ready (`low_space`); existing volumes are still kept in order. |

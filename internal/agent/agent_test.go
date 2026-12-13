@@ -213,12 +213,13 @@ func TestMineFilters(t *testing.T) {
 		t.Fatal("own PV not mine")
 	}
 	cases := map[string]func(*corev1.PersistentVolume){
-		"other class":    func(p *corev1.PersistentVolume) { p.Spec.StorageClassName = "x" },
-		"other provider": func(p *corev1.PersistentVolume) { p.Annotations[api.AnnProvisionedBy] = "x" },
-		"released":       func(p *corev1.PersistentVolume) { p.Status.Phase = corev1.VolumeReleased },
-		"failed":         func(p *corev1.PersistentVolume) { p.Status.Phase = corev1.VolumeFailed },
-		"deleting":       func(p *corev1.PersistentVolume) { n := metav1.Now(); p.DeletionTimestamp = &n },
-		"not local":      func(p *corev1.PersistentVolume) { p.Spec.Local = nil },
+		"other class":      func(p *corev1.PersistentVolume) { p.Spec.StorageClassName = "x" },
+		"pinned elsewhere": func(p *corev1.PersistentVolume) { p.Annotations[api.AnnNode] = "n2" },
+		"other provider":   func(p *corev1.PersistentVolume) { p.Annotations[api.AnnProvisionedBy] = "x" },
+		"released":         func(p *corev1.PersistentVolume) { p.Status.Phase = corev1.VolumeReleased },
+		"failed":           func(p *corev1.PersistentVolume) { p.Status.Phase = corev1.VolumeFailed },
+		"deleting":         func(p *corev1.PersistentVolume) { n := metav1.Now(); p.DeletionTimestamp = &n },
+		"not local":        func(p *corev1.PersistentVolume) { p.Spec.Local = nil },
 	}
 	for n, m := range cases {
 		p := pvOf("g", "g", "1")
@@ -401,5 +402,38 @@ func TestStatsCarryUsageAndRequest(t *testing.T) {
 	}
 	if v.Unused != -1 || res.Stats.AppliedSum != 3<<20 {
 		t.Errorf("unused %v sum %d", v.Unused, res.Stats.AppliedSum)
+	}
+}
+
+func TestPinnedAndFloatingClasses(t *testing.T) {
+	a, _, _, _ := setup()
+	a.AlsoClasses = []string{"node-scratch-any"}
+	other := pvOf("o", "o", "1")
+	other.Spec.StorageClassName = "node-scratch-any"
+	if !a.Mine(other) {
+		t.Error("a PV of the second class is not mine")
+	}
+	mine := pvOf("p", "p", "1")
+	mine.Annotations[api.AnnNode] = "n1"
+	if !a.Mine(mine) {
+		t.Error("a PV pinned to this node is not mine")
+	}
+	away := pvOf("q", "q", "1")
+	away.Annotations[api.AnnNode] = "n2"
+	if a.Mine(away) {
+		t.Error("a PV pinned to another node is mine")
+	}
+}
+
+func TestPinnedElsewhereMakesNoDirectoryAndNoAck(t *testing.T) {
+	pv := pvOf("r", "r", "1048576")
+	pv.Annotations[api.AnnNode] = "n2"
+	a, fv, cs, _ := setup(pv, pvcOf("r", "5Mi"))
+	res := a.SyncAll(context.Background(), []*corev1.PersistentVolume{pv})
+	if len(res.Errors) != 0 || res.Applied != 0 || len(fv.dirs) != 0 {
+		t.Fatalf("%+v dirs=%v", res, fv.dirs)
+	}
+	if got := ackOf(t, cs, "pv-r"); got != "" {
+		t.Errorf("ack %q from a node that is not the pin", got)
 	}
 }

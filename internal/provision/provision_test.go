@@ -33,7 +33,7 @@ func pvc(mod func(*corev1.PersistentVolumeClaim)) *corev1.PersistentVolumeClaim 
 
 func TestNewPV(t *testing.T) {
 	sc := &metav1.ObjectMeta{Name: "node-scratch"}
-	pv, err := NewPV(pvc(nil), sc, params)
+	pv, err := NewPV(pvc(nil), sc, params, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +60,37 @@ func TestNewPV(t *testing.T) {
 	req := pv.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[0]
 	if req.Key != api.LabelReady || req.Operator != corev1.NodeSelectorOpIn || req.Values[0] != "true" {
 		t.Errorf("affinity %+v", req)
+	}
+}
+
+func TestNewPVPinned(t *testing.T) {
+	sc := &metav1.ObjectMeta{Name: "node-scratch"}
+	pv, err := NewPV(pvc(nil), sc, params, &Pin{Node: "worker-2", Hostname: "w2.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Annotations[api.AnnNode] != "worker-2" {
+		t.Errorf("annotations %v", pv.Annotations)
+	}
+	terms := pv.Spec.NodeAffinity.Required.NodeSelectorTerms
+	if len(terms) != 1 || len(terms[0].MatchExpressions) != 2 {
+		t.Fatalf("affinity %+v", terms)
+	}
+	// Both must hold in one term: the node is the pinned one AND it is ready.
+	got := map[string]string{}
+	for _, e := range terms[0].MatchExpressions {
+		if e.Operator != corev1.NodeSelectorOpIn || len(e.Values) != 1 {
+			t.Errorf("expression %+v", e)
+		}
+		got[e.Key] = e.Values[0]
+	}
+	if got[api.LabelReady] != "true" || got[api.LabelHostname] != "w2.example" {
+		t.Errorf("affinity %v", got)
+	}
+	// A floating volume has no pin.
+	fl, _ := NewPV(pvc(nil), sc, params, nil)
+	if _, ok := fl.Annotations[api.AnnNode]; ok {
+		t.Error("a floating PV carries a node annotation")
 	}
 }
 

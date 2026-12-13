@@ -10,6 +10,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/record"
 
@@ -56,18 +57,31 @@ func (p *Provisioner) SyncPVC(ctx context.Context, pvc *corev1.PersistentVolumeC
 	if sc.Provisioner != api.ProvisionerName {
 		return nil
 	}
-	if sc.VolumeBindingMode != nil && *sc.VolumeBindingMode != storagev1.VolumeBindingImmediate {
-		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "StorageClass %s must use volumeBindingMode Immediate", sc.Name)
-		p.count("refused")
-		return nil
-	}
 	params, err := class.Parse(sc.Parameters, parseSize)
 	if err != nil {
 		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "StorageClass %s: %v", sc.Name, err)
 		p.count("refused")
 		return nil
 	}
-	pv, err := provision.NewPV(pvc, &sc.ObjectMeta, params)
+	if err := provision.Check(pvc, params); err != nil {
+		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "%v", err)
+		p.count("refused")
+		return nil
+	}
+	// WaitForFirstConsumer pins the volume to the node the scheduler chose;
+	// Immediate makes a floating volume that every ready node serves.
+	var pin *provision.Pin
+	if sc.VolumeBindingMode != nil && *sc.VolumeBindingMode == storagev1.VolumeBindingWaitForFirstConsumer {
+		node := pvc.Annotations[api.AnnSelectedNode]
+		if node == "" {
+			return nil // the scheduler has not chosen yet; the PVC changes when it does
+		}
+		var ok bool
+		if pin, ok = p.pinTo(ctx, pvc, node); !ok {
+			return nil
+		}
+	}
+	pv, err := provision.NewPV(pvc, &sc.ObjectMeta, params, pin)
 	if err != nil {
 		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "%v", err)
 		p.count("refused")
@@ -94,6 +108,39 @@ func (p *Provisioner) SyncPVC(ctx context.Context, pvc *corev1.PersistentVolumeC
 	p.Events.Eventf(pvc, corev1.EventTypeNormal, "Provisioning", "created PV %s", pv.Name)
 	p.waitForAcks(ctx, pvc, pv.Name, params.AckWait)
 	return nil
+}
+
+// pinTo checks the node that the scheduler chose. A node that is gone or not
+// ready cannot give out a volume: the PVC loses the scheduler's annotation, so
+// that the scheduler chooses again, and the Event says why.
+func (p *Provisioner) pinTo(ctx context.Context, pvc *corev1.PersistentVolumeClaim, node string) (*provision.Pin, bool) {
+	n, err := p.Client.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	why := ""
+	switch {
+	case apierrors.IsNotFound(err):
+		why = "does not exist"
+	case err != nil:
+		p.count("error")
+		p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "read node %s: %v", node, err)
+		return nil, false
+	case n.Labels[api.LabelReady] != "true":
+		why = "is not ready for volumes (label " + api.LabelReady + " is not true)"
+	}
+	if why != "" {
+		p.Events.Eventf(pvc, corev1.EventTypeWarning, "NodeNotReady", "node %s %s; the scheduler will choose another node", node, why)
+		p.count("rescheduled")
+		patch := []byte(`{"metadata":{"annotations":{"` + api.AnnSelectedNode + `":null}}}`)
+		_, perr := p.Client.CoreV1().PersistentVolumeClaims(pvc.Namespace).Patch(ctx, pvc.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+		if perr != nil && !apierrors.IsNotFound(perr) {
+			p.Events.Eventf(pvc, corev1.EventTypeWarning, "ProvisioningFailed", "clear the selected node: %v", perr)
+		}
+		return nil, false
+	}
+	host := n.Labels[api.LabelHostname]
+	if host == "" {
+		host = n.Name
+	}
+	return &provision.Pin{Node: n.Name, Hostname: host}, true
 }
 
 // waitForAcks gives the agents a short time to make the directory before the
@@ -142,6 +189,13 @@ func (p *Provisioner) missingAcks(ctx context.Context, pvName string) []string {
 		return nil
 	}
 	var missing []string
+	if node := pv.Annotations[api.AnnNode]; node != "" {
+		// A pinned volume has one agent that matters.
+		if _, ok := pv.Annotations[api.AckKey(node)]; !ok {
+			missing = append(missing, node)
+		}
+		return missing
+	}
 	for _, n := range nodes.Items {
 		if _, ok := pv.Annotations[api.AckKey(n.Name)]; !ok {
 			missing = append(missing, n.Name)

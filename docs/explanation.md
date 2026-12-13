@@ -15,7 +15,20 @@ project joins the two with a small controller and a node agent.
 The provisioner (one leader of several replicas) watches PVCs of the class and makes a
 `local` PV, already bound to the claim. The path is
 `<basePath>/<namespace>_<pvc>_<first 8 characters of the PV UID>`. The PV can only be
-used on nodes with the label `xfsprovisioner.example/ready=true`. The capacity of the
+used on nodes with the label `xfsprovisioner.example/ready=true`.
+
+What else the PV says depends on the `volumeBindingMode` of the class. With
+`WaitForFirstConsumer` (the class `node-scratch`) the provisioner waits until the
+scheduler has chosen a node for the first pod (the annotation
+`volume.kubernetes.io/selected-node` on the PVC), checks that the node is ready, and
+adds `kubernetes.io/hostname = <that node>` to the node affinity of the PV. The volume
+is then **pinned**: only that node can run a pod that uses it, and only the agent of
+that node makes the directory. If the node is not ready the provisioner removes the
+scheduler's choice and the scheduler picks again. With `Immediate` (the class
+`node-scratch-any`) the PV has no node in it, every ready node makes a directory, and
+the volume **floats**: a pod gets an empty directory wherever it runs. Floating
+volumes exist for caches; they look like ordinary volumes but do not keep data across
+a move, so they are not the default. The capacity of the
 PV is the request of the PVC, because the PV controller does not bind a PV that is
 smaller than the request; the real limit is the annotation.
 

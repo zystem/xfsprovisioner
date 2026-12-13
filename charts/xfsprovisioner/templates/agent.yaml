@@ -30,7 +30,7 @@ spec:
           image: "{{ .Values.image.registry }}/xfsprovisioner-agent:{{ include "xfsp.tag" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --storage-class={{ .Values.storageClass.name }}
+            - --storage-class={{ .Values.storageClass.name }}{{ if .Values.floatingStorageClass.create }},{{ .Values.floatingStorageClass.name }}{{ end }}
             - --expected-mountpoint={{ .Values.agent.hostPath }}
             - --interval={{ .Values.agent.interval }}
             - --min-free-percent={{ .Values.agent.minFreePercent }}

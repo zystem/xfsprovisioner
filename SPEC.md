@@ -167,6 +167,34 @@ mounted without `prjquota` is used there).
 - **The agent reads the StorageClass once at start**, by name (`--storage-class`).
   Changing a parameter needs a restart of the agent.
 
+### 5.1c Pinned volumes (decided 2026-12-13)
+
+Until 0.1.0 every PV was floating: it could be used on any ready node and a pod got an
+empty directory wherever it ran (the log tests of 2026-12-13 showed a pod that moved to
+another node and found an empty volume). A PVC that looks like storage but forgets its
+data on a move is a trap, so the default is now **pinned**, as with local-path and
+DirectPV.
+
+- The class `node-scratch` has `volumeBindingMode: WaitForFirstConsumer`. The
+  scheduler sets `volume.kubernetes.io/selected-node` on the PVC. The provisioner
+  does nothing before that (a PVC that cannot be served still gets its Event at once).
+- It reads the Node. Not found, or label `ready` not `true`: Event `NodeNotReady` and
+  the annotation is removed (PVC `patch`), so the scheduler chooses again.
+- The PV gets the annotation `<group>/node = <node name>` and one more expression in
+  the same node selector term: `kubernetes.io/hostname In [<the hostname label of the
+  node>]` (the label, not the name: they can differ). `ready=true` stays, so a node
+  whose preflight fails keeps its pods `Pending` instead of writing to a bad disk.
+- The agent serves a PV with the annotation only when it names its own node; it makes
+  no directory and writes no ack for the others. The provisioner waits for the ack of
+  that node only.
+- A PV without the annotation is floating, as before. PVs made by 0.1.0 therefore keep
+  working. The class `node-scratch-any` (`Immediate`) makes floating PVs for caches.
+- One agent serves both classes (`--storage-class=a,b`); their parameters must be equal.
+- `volumeBindingMode` of a StorageClass is immutable. An upgrade from 0.1.0 deletes the
+  old class first (CHANGELOG). Existing PVs and PVCs are not touched.
+- A node that is lost takes its data and its pods stay `Pending`. This is the honest
+  behaviour and not a fault; moving on means deleting the PVC.
+
 ### 5.1b Decisions made while building M3 (2026-12-11)
 
 - **An orphan is a directory with our marker whose PV UID is in no PV.** The agent
@@ -323,7 +351,8 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
 | `maxFileAge` | unset (never delete) | See 6.5. |
 | `ackWait` | `10s` | Best-effort wait for acks. |
 
-`volumeBindingMode: Immediate`, `reclaimPolicy: Delete`, `allowVolumeExpansion: false`.
+`reclaimPolicy: Delete`, `allowVolumeExpansion: false`. `volumeBindingMode` is `WaitForFirstConsumer` for the
+class `node-scratch` (pinned volumes, section 5.1c) and `Immediate` for `node-scratch-any` (floating volumes).
 Changing a parameter needs a restart of the agent (stated in the reference page).
 
 ## 7. Metrics and health
