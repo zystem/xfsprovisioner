@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Built with Go 1.27.5 (was 1.26.12). It contains the fix of GO-2026-7038 (`encoding/json`); the VEX statement is now `fixed`. The module needs Go 1.27.5 or newer.
+
 ### Changed (breaking)
 
 - **`node-scratch` is now pinned.** Its `volumeBindingMode` is `WaitForFirstConsumer`:

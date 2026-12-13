@@ -47,6 +47,19 @@ a pod forced to another node stays `Pending` ("didn't match PersistentVolume's n
 affinity"); a chosen node that does not exist gives `NodeNotReady` and the scheduler's
 annotation is removed; deleting the PVC removes the PV.
 
+## What was run for Go 1.27.5 (2026-12-13)
+
+`go.mod` and both Dockerfiles moved from Go 1.26.12 to 1.27.5 (it contains the fix of
+GO-2026-7038). On that Go: `tools/code_checks.py` 4 of 4 (govulncheck reports nothing;
+staticcheck had to move from 2026.1 to 2026.2.2, because 2026.1 cannot read the export
+data of Go 1.27, and the tools are now built with the Go of `go.mod`),
+`tools/unit_test.py` 81 tests 0 failed (14 skipped: the file system tests, see above),
+`tools/doc_test.py` 10 of 10, `tools/repro_check.py` both programs identical in two
+builds, and both images built with `golang:1.27.5` (44.3 MB and 44.1 MB; the 31 MB of
+2026-12-11 is out of date: the same code gives 43.9 MB with Go 1.26.12). The agent
+image starts and runs its preflight. Not run on this Go: the cluster end-to-end test and
+the CI workflows.
+
 ## What was not run
 
 - Pinned volumes with the images and the chart installed in a cluster, a node that is

@@ -18,7 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import junit  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@2026.1"
+STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2"  # 2026.2.2; 2026.1 cannot read Go 1.27
 GOVULNCHECK = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
 
 # name, argument list, whether any output at all is a failure
@@ -30,8 +30,17 @@ CHECKS = [
 ]
 
 
+def toolchain():
+    """The Go of go.mod. `go run tool@version` runs outside the module, so it would build the tools with
+    whatever `go` is first in PATH; a tool built with an older Go cannot read newer code."""
+    for line in (ROOT / "go.mod").read_text().splitlines():
+        if line.startswith("go "):
+            return "go" + line.split()[1]
+    sys.exit("no go line in go.mod")
+
+
 def main():
-    env = dict(os.environ, GOFLAGS="-mod=mod")
+    env = dict(os.environ, GOFLAGS="-mod=mod", GOTOOLCHAIN=toolchain())
     suite = ET.Element("testsuite", name="code_checks")
     failed = 0
     for name, cmd, output_fails in CHECKS:
