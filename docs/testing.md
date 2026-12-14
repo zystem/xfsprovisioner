@@ -10,7 +10,7 @@ exit code is the verdict and the XML is read as well.
 | Code checks (gofmt, `go vet`, staticcheck, govulncheck) | `tools/code_checks.py` | Go, a network the first time | `results/code_checks.xml` |
 | Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
-| End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases, about 3 minutes | `results/cluster_e2e.xml` |
+| End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases (with the move cases about 12 minutes); `--only-restart` only the cases that kill an agent in the middle of a move, about 8 minutes | `results/cluster_e2e.xml` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
 | All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
 | Docs tests | `tools/doc_test.py` | Go, Helm | `results/doc_tests.xml` |
@@ -195,6 +195,34 @@ uses with the agents of the test, and made both fail their probes at random (`no
 `gave <nil>, wanted ENOSPC`) and flip the label, so some runs failed before the move began. They were
 scaled to 0 (a node selector that matches no node, then removed) during the last run, with the user's yes.
 **Not run:** the bandwidth limit (`moveBandwidth`), `rollbackTTL` to its end after a real move, a move
-back with the kept directory as the base, a restart of an agent in the middle of a move, a hostile
+back with the kept directory as the base, a hostile
 sender, a volume with millions of files, the chart with an image that has the door (none is published),
 `maxFileAge` on a volume that is moving.
+
+## An agent killed in the middle of a move (2026-12-15)
+
+`tools/cluster_e2e.py --only-restart` on the Talos test cluster, 3 workers (with the installed agents paused, see
+above): **4 cases, 0 failed** in the last run. Each case moves a volume with 300 MB of random bytes
+(`sha256sum` written by the pod), kills one agent with everything it started (`kill -9` of the pids
+that `pidof agent` and `pidof rsync` give, which is what a container restart does), starts it again with
+the same arguments, and expects the same end as without a kill: `done`, the PVC `Bound`, the PV on the
+target node, the checksum `OK` and the whole size on the target node, a `.moved` rollback copy on the old node. The
+cases, and what the logs say about where the kill fell (the test prints it; the window is a race):
+
+| Killed | When | What the logs show |
+|---|---|---|
+| target agent | a pass is being received | the run of the source failed (1) and was run again; none had finished |
+| source agent | it sends the first pass | nothing finished before; the new agent ran the passes and the last pass again (the old agent cannot log its own death) |
+| source agent | after the rename, before the last pass | both passes had finished, the last had not; the new agent found `<dir>.moved` and sent the last pass (1) |
+| target agent | the last pass begins | the last pass of the source failed once and ran again; the move ended |
+
+What this shows: the state of a move is in the annotations and in the names of the directories, so a restarted
+agent goes on from there. The target agent makes a new certificate and publishes a new fingerprint at start,
+and the source reads it at each run, so a run after the restart pins the new one. **Not shown:** that the kill
+fell in the same place every time (the first case and the third have evidence in the logs, the second
+only by how it is triggered); a kill of both agents in one move; a kill during the switch (the provisioner
+does that part, and its restart is in unit tests only). **One failure not explained:** in one of three runs of
+the case "target agent killed while a pass is received" the second pod did not become `Running` within 150 s
+after `done` (the PV was on the target node, the PVC `Bound`); the next run passed and no log was kept. The
+case now prints the pods, the PVs, the node labels, the `describe` of the pod and the tails of the agent
+logs when it fails.
