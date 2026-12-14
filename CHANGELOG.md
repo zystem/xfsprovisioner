@@ -4,6 +4,8 @@
 
 ### Added
 
+- The provisioner half of the move of a volume to another node (SPEC 5.5), **off by default**: `--enable-move` (chart `provisioner.enableMove`). The annotation `move-to` on the PVC of a pinned volume is checked and accepted or refused (`move-state`, Events `MoveStarted` and `MoveRefused`); the states `copying`, `ready-to-stop`, `final-copy` follow signals that the agents write on the PV; the switch replaces the PV by one with the same name on the target node (journal, retain, delete, remove the finalizers, create; every step can be run again after a crash); `move-to` can be removed before the switch to cancel; the old directory is kept as a rollback copy until `rollbackTTL` or `move-confirm`. New StorageClass parameters `movePasses`, `moveQuiet`, `rollbackTTL`, `moveBandwidth`. **The agents do not copy the data yet.**
+
 - The door for moving a volume to another node (SPEC 6.9, step 1 of the move; the move itself is not built and the agent does not start the door yet): the package `internal/door` (a TLS 1.3 listener that checks a ServiceAccount token with `TokenReview`, asks a policy what the sender may write, and runs `rsync --daemon` on the connection with one chrooted write-only module; one session per directory, a limit on the time, the child is killed when the sender is gone), and the mode `agent rsh`, the remote shell of rsync, which connects to the door (`XFSP_DOOR_ADDR`, `XFSP_DOOR_PIN`, `XFSP_DOOR_TOKEN_FILE`).
 - The agent image holds a static `rsync` (3.5.2, GPL-3.0-or-later, a separate process; see `THIRD_PARTY.md` and `docs/updating-rsync.md`). It is listed in the SBOM. The image is about 1 MB bigger.
 

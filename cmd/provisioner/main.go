@@ -25,6 +25,7 @@ func main() {
 		lease   = flag.String("lease-name", "xfsprovisioner", "name of the Lease")
 		metrics = flag.String("metrics-addr", ":9090", "address of /metrics, /healthz and /readyz; empty turns the server off")
 		workers = flag.Int("workers", 4, "parallel syncs; each new PVC may wait up to ackWait")
+		move    = flag.Bool("enable-move", false, "drive the move of a volume to another node (annotation move-to on the PVC; experimental, needs agents that copy the data)")
 	)
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -62,7 +63,7 @@ func main() {
 			}
 		}()
 	}
-	cfg := provisioner.RunConfig{Client: cs, Log: log, LeaseNamespace: *leaseNS, LeaseName: *lease, Workers: *workers,
+	cfg := provisioner.RunConfig{Client: cs, Log: log, LeaseNamespace: *leaseNS, LeaseName: *lease, Workers: *workers, EnableMove: *move,
 		Metrics: m, Synced: func() { m.Leader.Set(1) }}
 	if err := provisioner.Run(ctx, cfg); err != nil {
 		log.Error("provisioner stopped", "error", err)

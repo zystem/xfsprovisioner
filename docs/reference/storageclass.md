@@ -18,6 +18,10 @@ error, not ignored.
 | `maxVolumeSize` | `50%` | Largest size an annotation may ask for: a quantity (`10Gi`) or a percent of the file system (`50%`). |
 | `orphanTTL` | `15m` | How long a directory without a PV is kept. Minimum `10m`. A restart of the agent starts the timer anew. |
 | `maxFileAge` | not set | When set (minimum `1h`), files older than this are removed from volumes that no pod on the node has used for 10 minutes. Not set means files are never removed. |
+| `movePasses` | `2` | The move of a volume to another node (not finished, see [use.md](../use.md#move-a-volume-to-another-node-experimental)): how many copy passes run while the pod is still running, `1` to `10`. |
+| `moveQuiet` | `15s` | The move: how long no pod may use the volume before the last pass, `1s` to `10m`. |
+| `rollbackTTL` | `24h` | The move: how long the old directory is kept as a rollback copy after the move (minimum `10m`). The provisioner removes `moved-from` from the PV then, and the old node's `orphanTTL` starts. |
+| `moveBandwidth` | not set | The move: the most bytes per second the copy may send (a size such as `50Mi`). Not set means no limit. |
 | `ackWait` | `10s` | How long the provisioner waits for the agents to confirm a new PV, `0` to `2m`. A pinned volume waits for its node only, a floating one for every ready node. It is best effort: after it the PV is bound anyway and the Event `AckMissing` is written. |
 
 ## Annotations and labels
@@ -27,6 +31,13 @@ error, not ignored.
 | `xfsprovisioner.example/size` | PVC | The limit. Default: `requests.storage`. |
 | `volume.kubernetes.io/selected-node` | PVC | Set by the scheduler for a `WaitForFirstConsumer` class: the node the first pod is put on. The provisioner removes it when that node is gone or not ready, so that the scheduler chooses again. |
 | `xfsprovisioner.example/moved-from` | PV | `<node>:<directory>:<old PV UID>`. Written by a move of a volume to another node (SPEC 5.5, **not built**: today only a hand-made PV has it). The agent of `<node>` does not take the directory with that UID for an orphan while a PV of the add-on has this annotation; it counts it in `xfsprovisioner_kept_volumes`. Remove the annotation to let the normal `orphanTTL` rule remove the directory. A value that is not three non-empty parts keeps nothing. |
+| `xfsprovisioner.example/move-to` | PVC | The node to move the volume to ([use.md](../use.md#move-a-volume-to-another-node-experimental)). Set by the caller; removing it before the switch cancels the move. Only with `--enable-move`. |
+| `xfsprovisioner.example/move-state` | PVC (and PV) | `copying`, `ready-to-stop`, `final-copy`, `switching`, `done` or `failed: <reason>`. Written by the provisioner. A failed move stays failed until `move-to` is removed. |
+| `xfsprovisioner.example/move-confirm` | PVC | Set by the caller after `done`: drops the rollback copy at once. The provisioner removes it. |
+| `xfsprovisioner.example/move-journal` | PVC | The new PV as JSON, written before the old PV is replaced; removed at `done`. |
+| `xfsprovisioner.example/move-target` | PV | The accepted target node of a running move. Written by the provisioner for the agents. |
+| `xfsprovisioner.example/moved-at` | PV | When the PV was replaced by a move (RFC 3339); `rollbackTTL` counts from it. |
+| `xfsprovisioner.example/move-passes-done`, `move-source-idle`, `move-final-done`, `move-error` | PV | Signals that the agents write during a move: finished passes, the time since no pod uses the volume, the last pass is finished, a reason to fail. The provisioner reads them and clears them when a move starts or stops. The agents do not write them yet. |
 | `xfsprovisioner.example/node` | PV | The node a pinned volume belongs to. Only that agent makes the directory and writes the ack. A PV without it floats. |
 | `xfsprovisioner.example/ready` | Node | `true` when the node can give out volumes. Set by the agent. |
 | `ack.xfsprovisioner.example/<node>` | PV | The limit in bytes that the agent of that node applied. Long node names are shortened with a hash. |

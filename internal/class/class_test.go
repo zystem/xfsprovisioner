@@ -82,3 +82,33 @@ func TestMaxFileAge(t *testing.T) {
 		t.Errorf("%v %v", p.MaxFileAge, err)
 	}
 }
+
+func TestMoveParameters(t *testing.T) {
+	p, err := Parse(map[string]string{"basePath": "/b"}, ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.MovePasses != 2 || p.MoveQuiet != 15*time.Second || p.RollbackTTL != 24*time.Hour || p.MoveBandwidth != 0 {
+		t.Errorf("defaults: %+v", p)
+	}
+	p, err = Parse(map[string]string{"basePath": "/b", "movePasses": "3", "moveQuiet": "1m", "rollbackTTL": "2h", "moveBandwidth": "50Mi"}, ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.MovePasses != 3 || p.MoveQuiet != time.Minute || p.RollbackTTL != 2*time.Hour || p.MoveBandwidth != 50<<20 {
+		t.Errorf("values: %+v", p)
+	}
+	for k, v := range map[string]string{"moveQuiet": "500ms", "rollbackTTL": "5m", "moveBandwidth": "lots"} {
+		if _, err := Parse(map[string]string{"basePath": "/b", k: v}, ps); err == nil {
+			t.Errorf("%s=%s must be refused", k, v)
+		}
+	}
+	for _, v := range []string{"0", "11", "x"} {
+		if _, err := Parse(map[string]string{"basePath": "/b", "movePasses": v}, ps); err == nil {
+			t.Errorf("movePasses=%s must be refused", v)
+		}
+	}
+	if _, err := Parse(map[string]string{"basePath": "/b", "moveQuiet": "11m"}, ps); err == nil {
+		t.Error("moveQuiet=11m must be refused")
+	}
+}

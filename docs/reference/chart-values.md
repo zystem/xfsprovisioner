@@ -29,6 +29,7 @@ line here. "Required" means the chart refuses to render without it.
 | `agent.podAnnotations` | `{}` | |
 | `provisioner.replicas` | `2` | One leader works, the others wait. |
 | `provisioner.workers` | `4` | `--workers`. |
+| `provisioner.enableMove` | `false` | `--enable-move`: drive the move of a volume to another node. Experimental. |
 | `provisioner.resources` | 10m / 32Mi, limit 128Mi | |
 | `provisioner.nodeSelector` | `{}` | |
 | `provisioner.tolerations` | `[]` | |

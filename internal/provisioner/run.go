@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/zystem/xfsprovisioner/internal/api"
 	"github.com/zystem/xfsprovisioner/internal/observe"
 )
 
@@ -38,6 +39,8 @@ type RunConfig struct {
 	// and its caches are synced (may be nil).
 	Metrics *observe.Provisioner
 	Synced  func()
+	// EnableMove turns on the move of a volume to another node (SPEC 5.5).
+	EnableMove bool
 }
 
 // Run starts the leader election and, as leader, the controller. It returns
@@ -86,9 +89,11 @@ func lead(ctx context.Context, c RunConfig) error {
 	scs := f.Storage().V1().StorageClasses()
 	pvcInf, pvInf, scInf := pvcs.Informer(), pvs.Informer(), scs.Informer()
 
-	p := &Provisioner{Client: c.Client, Events: rec, Classes: func(n string) (*storagev1.StorageClass, error) { return scs.Lister().Get(n) }, Metrics: c.Metrics}
+	p := &Provisioner{Client: c.Client, Events: rec, Classes: func(n string) (*storagev1.StorageClass, error) { return scs.Lister().Get(n) }, Metrics: c.Metrics,
+		EnableMove: c.EnableMove}
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
+	p.Requeue = func(key string, after time.Duration) { q.AddAfter(key, after) }
 	enq := func(prefix string) cache.ResourceEventHandlerFuncs {
 		add := func(o any) {
 			if k, err := cache.MetaNamespaceKeyFunc(o); err == nil {
@@ -153,7 +158,10 @@ func syncKey(ctx context.Context, key string, p *Provisioner, pvcs corelisters.P
 		if err != nil {
 			return err
 		}
-		return p.SyncPVC(ctx, pvc.DeepCopy())
+		if err := p.SyncPVC(ctx, pvc.DeepCopy()); err != nil {
+			return err
+		}
+		return p.SyncMove(ctx, pvc.DeepCopy())
 	case "pv":
 		pv, err := pvs.Get(rest)
 		if apierrors.IsNotFound(err) {
@@ -162,7 +170,31 @@ func syncKey(ctx context.Context, key string, p *Provisioner, pvcs corelisters.P
 		if err != nil {
 			return err
 		}
-		return p.SyncPV(ctx, pv.DeepCopy())
+		if err := p.SyncPV(ctx, pv.DeepCopy()); err != nil {
+			return err
+		}
+		// The agents write their signals on the PV; the move is driven from the PVC.
+		if p.EnableMove && pv.Spec.ClaimRef != nil && hasMoveSign(pv) {
+			pvc, err := pvcs.PersistentVolumeClaims(pv.Spec.ClaimRef.Namespace).Get(pv.Spec.ClaimRef.Name)
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return p.SyncMove(ctx, pvc.DeepCopy())
+		}
 	}
 	return nil
+}
+
+// hasMoveSign says whether a PV carries anything of a move.
+func hasMoveSign(pv *corev1.PersistentVolume) bool {
+	for _, k := range []string{api.AnnMoveTarget, api.AnnMoveState, api.AnnMoveError, api.AnnMovePassesDone,
+		api.AnnMoveSourceIdle, api.AnnMoveFinalDone, api.AnnMovedFrom} {
+		if pv.Annotations[k] != "" {
+			return true
+		}
+	}
+	return false
 }

@@ -58,6 +58,25 @@ of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.
 10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
 an upgrade with volumes of 0.1.0 in use.
 
+## What was run for the move, provisioner half (2026-12-14)
+
+Unit tests (`internal/provisioner/move_test.go`, under the race detector): the move is off unless
+enabled; a move is accepted or refused with a reason (a floating volume, a PV of another claim or not
+made by the add-on, not Bound, the node it is on, a missing node, a node that is not ready) and a failed
+move is sticky until `move-to` goes; the states follow the signals (passes, idle source, final copy; a pod
+that comes back undoes `final-copy`); the new PV has the same name, the claim by UID, the target host
+in the affinity, no acks or signals, `moved-from` and `moved-at`, and the reclaim policy of the old one;
+the old PV is `Retain` when it is deleted; the switch is finished after a stop at every one of its steps;
+cancel leaves no trace and does nothing once the switch began; a new target restarts the move; an agent
+error fails it; `move-confirm` and `rollbackTTL` end the rollback copy; a move back after `done` is another
+move; and `Run` drives a move from PVC and PV events. `tools/cluster_e2e.py --only-pinned` on the Talos test
+cluster: 16 cases, 0 failed, among them 6 new `move:` cases: refused (and sticky, and cleared), cancelled, a full
+move with the agents played by the test (the PV is really replaced on the target node: the PVC is Bound again,
+the target agent acks, the source agent keeps one kept volume more, a pod starts on the target node and its
+directory is empty, because nothing copies), and `move-confirm`. Not run: a move with copying, a workload
+that uses the volume while the PV is replaced, a provisioner that stops in the middle of the switch on the
+cluster (only in unit tests), the chart value `provisioner.enableMove` in a cluster.
+
 ## What was run for the door (2026-12-14)
 
 `internal/door` has unit tests (under the race detector): the connection is bridged to a child

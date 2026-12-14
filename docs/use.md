@@ -48,6 +48,26 @@ volumeClaimTemplates:
 
 Not run: a StatefulSet and a Deployment in the cluster test (only bare pods were run).
 
+## Move a volume to another node (experimental)
+
+A pinned volume stays on its node. A planned move to another node is started by the owner of the
+PVC with one annotation, and the owner scales the workload (the add-on never does):
+
+```bash
+kubectl annotate pvc <name> xfsprovisioner.example/move-to=<node>
+kubectl get pvc <name> -o jsonpath='{.metadata.annotations.xfsprovisioner\.example/move-state}'
+```
+
+**Status: only the provisioner half is built, and it is off unless the provisioner runs with
+`--enable-move` (chart value `provisioner.enableMove`).** The state machine, the replacement of the PV
+and the rollback copy work, but **no agent copies the data yet**: after `move-to` the state stays
+`copying` until something writes the signals of the agents on the PV, so do not use it on real data.
+The flow and the states are in [../SPEC.md](../SPEC.md) 5.5; the annotations are in
+[reference/storageclass.md](reference/storageclass.md#annotations-and-labels).
+
+Not run: a move with copying (the agents are the next step), a workload that uses the volume while
+it is replaced.
+
 ## Where the data is
 
 Two classes, two answers (see [storageclass.md](reference/storageclass.md)):
