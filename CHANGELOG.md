@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-14
+
 ### Changed
 
 - Built with Go 1.27.5 (was 1.26.12). It contains the fix of GO-2026-7038 (`encoding/json`); the VEX statement is now `fixed`. The module needs Go 1.27.5 or newer.
@@ -22,6 +24,13 @@ Upgrading from 0.1.0: `volumeBindingMode` cannot be changed, so delete the class
 and let `helm upgrade` make it again: `kubectl delete storageclass node-scratch`. PVs
 and PVCs made by 0.1.0 stay, are floating, and keep working. PVCs that you create after
 the upgrade are pinned.
+
+Release files: the images `ghcr.io/zystem/xfsprovisioner-agent:0.2.0` and
+`ghcr.io/zystem/xfsprovisioner-provisioner:0.2.0`, the chart
+`oci://ghcr.io/zystem/charts/xfsprovisioner` version 0.2.0, the two static binaries, an
+SBOM and a VEX document, all signed ([docs/verifying-releases.md](docs/verifying-releases.md)).
+
+Fixed: GO-2026-7038 in the Go standard library (`encoding/json`), by building with Go 1.27.5.
 
 ## 0.1.0 - 2026-12-12
 
