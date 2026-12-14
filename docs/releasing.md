@@ -68,4 +68,10 @@ the coverage minimum, `tools/release.py` (push of the two images and the chart, 
 with 12 assets), and the attestations of the files and of both images. The three packages were public
 at once (anonymous pull answered 200; no visibility change was needed). The checks of
 [verifying-releases.md](verifying-releases.md) were then run on the released files.
-**Not run:** a second release, a release with a vulnerability to name in the changelog.
+**2026-12-14, the release 0.2.0** (tag `v0.2.0` on `04cf2e5`, signed with the same key; `git tag -v`:
+good signature). The workflow `release` passed on the first run; the release has 12 assets; the three
+packages were public at once. The checks of [verifying-releases.md](verifying-releases.md) were run on the
+released files and passed. Before the tag: `tools/release.py --version 0.2.0 --no-push`, `code_checks.py`
+4 of 4, doc tests 10 of 10, no open Dependabot alert.
+**Not run:** a release that names a vulnerability with a CVE (0.2.0 names GO-2026-7038, which has no CVE
+alias in the VEX document).

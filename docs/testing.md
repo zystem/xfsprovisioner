@@ -47,6 +47,17 @@ a pod forced to another node stays `Pending` ("didn't match PersistentVolume's n
 affinity"); a chosen node that does not exist gives `NodeNotReady` and the scheduler's
 annotation is removed; deleting the PVC removes the PV.
 
+## What was run for the release 0.2.0 (2026-12-14)
+
+The released images and chart (`0.2.0`, pulled from ghcr) were installed over 0.1.0 on the same cluster
+(`kubectl delete storageclass node-scratch`, then `helmfile apply`): five pods running, the classes
+`node-scratch` (`WaitForFirstConsumer`) and `node-scratch-any`, `ready=true` on the three workers. One
+PVC of `node-scratch` with a pod: the PV was made on the node of the pod, `df` showed 8192 KB, a write
+past it gave `ENOSPC`. The cluster case that makes the PV again on another node (a step of the design
+of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.py`: `--only-pinned`
+10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
+an upgrade with volumes of 0.1.0 in use.
+
 ## What was run for Go 1.27.5 (2026-12-13)
 
 `go.mod` and both Dockerfiles moved from Go 1.26.12 to 1.27.5 (it contains the fix of

@@ -6,7 +6,7 @@ Node-local volumes with a hard size limit, for Kubernetes on Talos Linux. A
 PersistentVolumeClaim becomes a directory on the node's XFS volume with an XFS
 project quota. There is no CSI driver and no data moves between nodes.
 
-Status: version 0.1.0 (2026-12-12). Release files are signed ([docs/verifying-releases.md](docs/verifying-releases.md)). See [docs/testing.md](docs/testing.md) for what was
+Status: version 0.2.0 (2026-12-14). Release files are signed ([docs/verifying-releases.md](docs/verifying-releases.md)). See [docs/testing.md](docs/testing.md) for what was
 run and what was not.
 
 ## When to use it, and when not
@@ -52,7 +52,7 @@ Look at what would be made, without changing anything:
 
 ```bash
 helm upgrade --install xfsprovisioner oci://ghcr.io/zystem/charts/xfsprovisioner \
-  --version 0.1.0 --namespace xfsprovisioner --create-namespace \
+  --version 0.2.0 --namespace xfsprovisioner --create-namespace \
   --set agent.hostPath=/var/mnt/logs \
   --set storageClass.parameters.basePath=/var/mnt/logs/scratch \
   --dry-run
