@@ -58,6 +58,23 @@ of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.
 10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
 an upgrade with volumes of 0.1.0 in use.
 
+## What was run for the door (2026-12-14)
+
+`internal/door` has unit tests (under the race detector): the connection is bridged to a child
+process, the five refusals (a token that the API server refuses, a policy that refuses, a relative
+path, a path with a newline, the root, an unclean path, a wrong fingerprint), one session for each
+directory (`BUSY`), a child that ignores the end of its input is killed after a grace time, a limit on
+a session, the configuration file is removed, and `KubeReviewer` against a fake API server (not
+authenticated, other audience, no node name, two node names). `tools/door_e2e.py` on the Talos test
+cluster, two workers, 6 cases, 0 failed: the real `agent rsh`, the static rsync taken from the image,
+and `tools/doorcheck` as the door; a tree with a hard link, an owner, links out of the tree, a FIFO and a
+sparse file arrives intact (listings equal, hard link kept, `/etc` of the target untouched); a second
+pass sends nothing; a sender on the wrong node and a wrong fingerprint are refused (the door logs why);
+a sender killed in the middle does not block the next session. The image builds (45.3 MB, rsync 3.5.2
+runs in it). Not run: the door started by the agent (it is not wired yet), a hostile sender, millions of
+files, `hostPort`/`NetworkPolicy` in the chart, the smallest set of capabilities (the pods ran
+privileged), a build of the image on another machine to compare the rsync bytes.
+
 ## What was run for the rollback-copy guard (2026-12-14)
 
 Unit tests (`tools/unit_test.py`: 87 tests, 0 failed, 14 skipped as above) cover: a directory

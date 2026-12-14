@@ -1,4 +1,10 @@
-# The agent image: the static binary and nothing else (no shell, no package manager).
+# The agent image: the static binary, the static rsync for moving a volume, and nothing
+# else (no shell, no package manager).
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS rsync
+RUN ["apk", "add", "--no-cache", "build-base", "python3", "perl", "acl-dev", "acl-static", "attr-dev", "popt-dev", "popt-static", "zlib-dev", "zlib-static"]
+COPY tools/build_rsync.py /build_rsync.py
+RUN ["python3", "-I", "/build_rsync.py", "--out", "/out"]
+
 FROM golang:1.27.5 AS build
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
 WORKDIR /src
@@ -10,6 +16,9 @@ RUN ["go", "build", "-trimpath", "-buildvcs=false", "-o", "/out/app", "./cmd/age
 
 FROM scratch
 COPY --from=build /out/app /app
+COPY --from=rsync /out/rsync /usr/bin/rsync
+COPY --from=rsync /out/COPYING /licenses/rsync-COPYING
+COPY THIRD_PARTY.md /THIRD_PARTY.md
 COPY LICENSE /LICENSE
 USER 0:0
 ENTRYPOINT ["/app"]
