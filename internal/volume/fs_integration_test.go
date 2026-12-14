@@ -553,6 +553,55 @@ func TestIncomingDirectoryIsAdoptedByTheNewPV(t *testing.T) {
 	}
 }
 
+func TestRenameKeepsTheMarkerAndTheLimit(t *testing.T) {
+	e := setup(t)
+	name := "ns_rn_cccccccc"
+	if _, err := e.st.Ensure(spec(name, "uid-rn", 4*mib)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write(filepath.Join(e.base, name, "data"), 1*mib); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := e.st.Scan()
+	if err := e.st.Rename(name, name+volume.MovedSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.base, name)); err == nil {
+		t.Fatal("the old name is still there")
+	}
+	after, _ := e.st.Scan()
+	var b, a *volume.Info
+	for i := range before {
+		if before[i].Name == name {
+			b = &before[i]
+		}
+	}
+	for i := range after {
+		if after[i].Name == name+volume.MovedSuffix {
+			a = &after[i]
+		}
+	}
+	if b == nil || a == nil || a.PVUID != "uid-rn" || a.Project != b.Project || !a.Inherit {
+		t.Fatalf("before %+v after %+v", b, a)
+	}
+	// The limit still counts the files of the renamed directory.
+	if u, err := e.st.UsageByProject(a.Project); err != nil || u.HardBytes != 4*mib || u.UsedBytes < 1*mib {
+		t.Fatalf("usage %+v %v", u, err)
+	}
+	// It does not replace a directory, not even an empty one, and does not leave the base.
+	if _, err := e.st.Ensure(spec(name, "uid-other", 4*mib)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Rename(name, name+volume.MovedSuffix); err == nil {
+		t.Fatal("renamed over an existing directory")
+	}
+	for _, bad := range []string{"../x", "a/b", "", ".."} {
+		if e.st.Rename(name+volume.MovedSuffix, bad) == nil || e.st.Rename(bad, "y") == nil {
+			t.Errorf("name %q was accepted", bad)
+		}
+	}
+}
+
 func TestIncomingMarker(t *testing.T) {
 	m := volume.IncomingMarker("abc")
 	if uid, ok := volume.IncomingUID(m); !ok || uid != "abc" {

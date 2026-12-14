@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,7 @@ type Volumes interface {
 	UsageByProject(project uint32) (xfsquota.Usage, error)
 	Remove(name, pvUID string) error
 	PruneOlder(name string, cutoff time.Time) (int, error)
+	Rename(from, to string) error
 }
 
 // minUnused is how long a volume must be unused on this node before files
@@ -63,13 +65,19 @@ type Agent struct {
 	// uses now. nil means unknown: nothing is then pruned and no unused time
 	// is reported.
 	PodsUsing func() (map[string]bool, error)
-	Log       *slog.Logger
+	// Push sends a directory to the door of the target node of a move (SPEC 6.9); nil means that this
+	// agent cannot be the source of a move.
+	Push func(ctx context.Context, req PushRequest) (string, error)
+	// Background is the context of the runs of Push, which outlive a pass; nil means context.Background.
+	Background context.Context
+	Log        *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
 	orphanSince map[string]time.Time // directory name -> first seen without a PV
 	keptSince   map[string]time.Time // directory name -> first seen kept as a rollback copy
 	unusedSince map[string]time.Time // directory name -> first seen without a pod
+	src         sourceState
 }
 
 func (a *Agent) now() time.Time {
@@ -172,6 +180,9 @@ func (a *Agent) SyncAll(ctx context.Context, pvs []*corev1.PersistentVolume) Res
 			res.Errors = append(res.Errors, fmt.Errorf("%s: %w", pv.Name, err))
 		}
 	}
+	var srcErrs []error
+	infos, srcErrs = a.sourceSyncAll(ctx, infos, pvs)
+	res.Errors = append(res.Errors, srcErrs...)
 	res.Errors = append(res.Errors, a.cleanup(ctx, pvs, infos, requested, &res)...)
 	return res
 }
@@ -184,6 +195,25 @@ func (a *Agent) syncOne(ctx context.Context, infos []volume.Info, pv *corev1.Per
 	size, err := a.wantedSize(ctx, pv, name)
 	if err != nil {
 		return infos, 0, err
+	}
+	// The directory of a volume that is moving away is renamed for the last pass (SPEC 5.5, step 3): nothing
+	// makes a new empty one in its place. If the move ended without a switch, the directory goes back.
+	if moved, ok := movedInfo(infos, name, string(pv.UID)); ok {
+		// While a move has a target (copying, last pass, switching) the data is in the renamed directory.
+		// Only a PV that no move holds any more (cancelled or failed, the provisioner cleared it) gets it back.
+		if pv.Annotations[api.AnnMoveTarget] != "" {
+			return infos, size, nil
+		}
+		if takenInfo(infos, name) {
+			return infos, 0, fmt.Errorf("directory %s exists next to %s, which holds the data of this volume", name, moved.Name)
+		}
+		if err := a.Volumes.Rename(moved.Name, name); err != nil {
+			return infos, 0, fmt.Errorf("put %s back: %w", moved.Name, err)
+		}
+		a.log().Info("the move ended without a switch: the directory is back", "volume", name)
+		if infos, err = a.Volumes.Scan(); err != nil {
+			return infos, 0, err
+		}
 	}
 	sp := volume.Spec{
 		Name: name, PVUID: string(pv.UID), Size: size,
@@ -374,7 +404,7 @@ func (a *Agent) cleanup(ctx context.Context, pvs []*corev1.PersistentVolume, inf
 				res.Stats.AppliedSum += u.HardBytes
 			}
 		}
-		if a.Params.MaxFileAge > 0 && podsKnown && vs.Unused >= minUnused {
+		if a.Params.MaxFileAge > 0 && podsKnown && vs.Unused >= minUnused && !strings.HasSuffix(in.Name, volume.MovedSuffix) {
 			n, err := a.Volumes.PruneOlder(in.Name, now.Add(-a.Params.MaxFileAge))
 			res.Pruned += n
 			if n > 0 {

@@ -20,6 +20,7 @@ with two dashes; Go accepts one or two. A change of a flag needs a restart of th
 | `--door-addr` | empty (no door) | Address of the door for moving a volume to this node, such as `:8443` (SPEC 6.9). A TLS 1.3 listener; the agent makes its certificate at start and publishes the fingerprint and the port on the Node (`door-fingerprint`, `door-port`). Needs `--door-service-account`, `--rsync` and the right to create `tokenreviews`. Empty means that a move to this node is not possible. |
 | `--door-service-account` | empty | `namespace/name` of the ServiceAccount of the agents. Only a pod that runs with it may open the door. Empty means that the door lets nobody in. |
 | `--rsync` | `/usr/bin/rsync` | The static rsync of the image, which the door runs for each session. |
+| `--move-token-file` | `/var/run/secrets/xfsprovisioner-move/token` | A projected ServiceAccount token with the audience `xfsprovisioner-move`. The agent shows it to the door of the target node when it sends a volume away (SPEC 6.9). The chart mounts it when the door is on. Used only with `--door-addr`. |
 | `--door-temp-dir` | `/run/xfsprovisioner/door` | Where the door puts the module configuration of a running session (removed at its end). |
 | `--once` | off | Run one preflight on `--base-path`, print it, exit. Exit code 0 only when the node is ready. |
 

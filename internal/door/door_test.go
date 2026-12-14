@@ -28,6 +28,15 @@ func TestMain(m *testing.M) {
 		}
 		io.Copy(os.Stdout, os.Stdin)
 		os.Exit(0)
+	case "push":
+		// What Push passes to rsync: print the arguments and the door variables, then fail when asked.
+		os.Stdout.WriteString("ARGS " + strings.Join(os.Args[1:], "\x1f") + "\n")
+		os.Stdout.WriteString("ENV " + os.Getenv(EnvAddr) + " " + os.Getenv(EnvPin) + " " + os.Getenv(EnvTokenFile) + " " + os.Getenv(EnvVolume) + "\n")
+		if os.Getenv("XFSP_PUSH_FAIL") != "" {
+			os.Stderr.WriteString("agent rsh: the door answered \"BUSY\"\n")
+			os.Exit(5)
+		}
+		os.Exit(0)
 	case "stubborn":
 		io.Copy(io.Discard, os.Stdin)
 		time.Sleep(time.Minute)

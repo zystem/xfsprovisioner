@@ -222,7 +222,7 @@ def setup(k, nodes, tmp, procs, rep):
             ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
              "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
              "--min-free-percent=1", f"--door-addr=:{DOOR_PORT}", f"--door-service-account={NS}/xfsp",
-             "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
+             "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door", "--move-token-file=/t/token"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
     procs.append(subprocess.Popen(
         ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
          "/tmp/provisioner", "--lease-name=xfsp-e2e", "--enable-move"], stdout=subprocess.DEVNULL,
@@ -615,8 +615,9 @@ def pinned_scenarios(k, nodes, rep, state):
 
 
 def move_scenarios(k, nodes, rep, state):
-    """The provisioner half of the move of a volume (SPEC 5.5). The agents do not copy yet: the test plays
-    them by writing their signals on the PV. The data therefore does not travel, and the test says so."""
+    """The move of a volume (SPEC 5.5) with the real agents: the source agent pushes the data through the door of
+    the target agent with the real rsync, while a pod of the test runs on the source node. The test does only
+    what the caller does: it sets move-to and scales the workload to 0 (deletes the pod)."""
     pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
            "metadata": {"name": "mv", "namespace": NS, "annotations": {f"{GROUP}/size": "8Mi"}},
            "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": PINNED,
@@ -647,8 +648,9 @@ def move_scenarios(k, nodes, rep, state):
         mv["other"] = [n for n in nodes if n != mv["node"]][0]
         mv["pv"] = k.get("-n", NS, "pvc", "mv")["spec"]["volumeName"]
         mv["olduid"] = k.get("pv", mv["pv"])["metadata"]["uid"]
-        k.kc("-n", NS, "delete", "pod", "mv-1", "--wait=true", "--timeout=90s")
-    rep.case("move: a pinned volume is made for the test", prepare)
+        mv["dir"] = k.get("pv", mv["pv"])["spec"]["local"]["path"].rsplit("/", 1)[1]
+        # The pod stays: the first passes of a move run while the workload runs.
+    rep.case("move: a pinned volume is made for the test, its pod keeps running", prepare)
 
     def refused():
         ann("pvc", "mv", move_to="no-such-node")
@@ -668,32 +670,32 @@ def move_scenarios(k, nodes, rep, state):
         ann("pvc", "mv", move_to=mv["other"])
         state_is("copying")
         assert pv_ann("move-target") == mv["other"]
-        ann("pv", mv["pv"], move_passes_done=1)
-        time.sleep(4)
-        assert pvc_ann("move-state") == "copying", "one pass is not enough (movePasses is 2)"
+        # The agents copy while the pod runs; the move then waits for the caller to stop the workload.
+        state_is("ready-to-stop", 120)
+        assert pv_ann("move-passes-done") == "2", pv_ann("move-passes-done")
+        assert pv_ann("move-source-idle") is None, "idle although the pod runs"
         unann("pvc", "mv", "move-to")
         k.wait_for("cancelled", lambda: pvc_ann("move-state") is None and pv_ann("move-target") is None, timeout=30)
-        assert pv_ann("move-passes-done") is None, "a signal of the cancelled move is left"
+        time.sleep(8)  # a late signal of a run that was still going would show now
+        for key in ("move-passes-done", "move-source-idle", "move-final-done", "move-incoming", "move-error"):
+            assert pv_ann(key) is None, f"a signal of the cancelled move is left: {key}"
         assert k.get("pv", mv["pv"])["metadata"]["uid"] == mv["olduid"], "a cancelled move changed the PV"
     rep.case("move: a move cancelled before the switch leaves no trace", cancelled)
 
     def kept(node):
         return metric(metrics_of(k, node), "xfsprovisioner_kept_volumes")
 
-    def push(*extra):
-        """The rsync of the source agent, which the test runs in its place: through the door of the target node."""
-        path = k.get("pv", mv["pv"])["spec"]["local"]["path"]
-        node = k.get("node", mv["other"])
-        ip = [a["address"] for a in node["status"]["addresses"] if a["type"] == "InternalIP"][0]
-        pin = node["metadata"]["annotations"][f"{GROUP}/door-fingerprint"]
-        try:
-            return k.kc("-n", NS, "exec", f"agent-{mv['node']}", "--", "env", f"XFSP_DOOR_ADDR={ip}:{DOOR_PORT}",
-                        f"XFSP_DOOR_PIN={pin}", "XFSP_DOOR_TOKEN_FILE=/t/token", f"XFSP_DOOR_VOLUME={mv['pv']}",
-                        "/tmp/rsync", "-aHAX", "--numeric-ids", "--delete", "--stats", *extra, "-e", "/tmp/agent rsh",
-                        f"{path}/", "node::move/")
-        except RuntimeError as e:
-            log = (state["tmp"] / f"agent-{mv['other']}.log").read_text().splitlines()[-8:]
-            raise RuntimeError(f"{e}\nthe log of the agent of {mv['other']}:\n" + "\n".join(log)) from None
+    def with_logs(fn):
+        """On a failure add what the move looked like: the PV annotations and the tails of both agent logs."""
+        def run():
+            try:
+                fn()
+            except Exception as e:
+                extra = [f"PV annotations: {json.dumps(k.get('pv', mv['pv'])['metadata'].get('annotations', {}), indent=1)}"]
+                for n in (mv["node"], mv["other"]):
+                    extra.append(f"log of the agent of {n}:\n" + "\n".join((state["tmp"] / f"agent-{n}.log").read_text().splitlines()[-25:]))
+                raise type(e)(f"{e}\n" + "\n".join(extra)) from None
+        return run
 
     def switched():
         mv["kept_before"] = kept(mv["node"])  # earlier cases leave kept volumes too
@@ -705,18 +707,20 @@ def move_scenarios(k, nodes, rep, state):
         assert any(x.startswith("xfsp-e2e_mv_") for x in left), f"no incoming directory on {mv['other']}: {left}"
         node = k.get("node", mv["other"])
         assert len(node["metadata"]["annotations"][f"{GROUP}/door-fingerprint"]) == 64, node["metadata"]["annotations"]
-        # The source agent is played by the test: two passes through the door while the pod is gone.
-        out = push().stdout
-        assert "Total transferred file size: 0 bytes" not in out, out
-        ann("pv", mv["pv"], move_passes_done=2)
-        state_is("ready-to-stop")
-        ann("pv", mv["pv"], move_source_idle="2026-12-14T00:00:00Z")
-        state_is("final-copy")
-        out = push("--checksum").stdout
-        assert "Total transferred file size: 0 bytes" in out, "the last pass found something to send:\n" + out
-        ann("pv", mv["pv"], move_final_done="true")
-        state_is("done", 60)
+        # The agent of the source node copies while the pod runs.
+        state_is("ready-to-stop", 120)
+        assert pv_ann("move-passes-done") == "2"
+        # What the workload writes after the passes must come with the last one.
+        k.kc("-n", NS, "exec", "mv-1", "--", "sh", "-c", "echo changed >> /d/f; echo late > /d/late; sync")
+        # The caller scales the workload to 0.
+        k.kc("-n", NS, "delete", "pod", "mv-1", "--wait=true", "--timeout=90s")
+        # From the idle signal to the switch takes about a second, so the test does not wait for the states in
+        # between (final-copy, the rename); it checks what they left behind once the move is done.
+        state_is("done", 180)
         assert pvc_ann("move-to") is None and pvc_ann("move-journal") is None, "move-to or the journal is left on the PVC"
+        # The source directory was renamed, and no empty directory took its place.
+        on_source = k.kc("-n", NS, "exec", f"agent-{mv['node']}", "--", "ls", BASE).stdout.split()
+        assert f"{mv['dir']}.moved" in on_source and mv["dir"] not in on_source, f"directories on the old node: {on_source}"
         pv = k.get("pv", mv["pv"])
         a = pv["metadata"]["annotations"]
         assert pv["metadata"]["uid"] != mv["olduid"], "the PV was not replaced"
@@ -726,17 +730,19 @@ def move_scenarios(k, nodes, rep, state):
         k.wait_for("PVC Bound again", lambda: k.get("-n", NS, "pvc", "mv")["status"].get("phase") == "Bound", timeout=30)
         # The agent of the target node adopts the incoming directory for the new PV and acks it.
         k.wait_for("ack of the target node", lambda: f"ack.{GROUP}/{mv['other']}" in k.get("pv", mv["pv"])["metadata"]["annotations"], timeout=60)
-        # The agent of the source node keeps its old directory as a rollback copy.
+        # The agent of the source node keeps its old directory as a rollback copy, with the data.
         k.wait_for("the old node counts a kept volume", lambda: kept(mv["node"]) == mv["kept_before"] + 1, timeout=40, every=3)
-        k.apply(app_pod("mv-2", "mv", ["sh", "-c", "cat /d/f; stat -c %i /d/f /d/hard; wc -c < /d/big; sleep 600"]))
+        kept_files = k.kc("-n", NS, "exec", f"agent-{mv['node']}", "--", "ls", f"{BASE}/{mv['dir']}.moved").stdout.split()
+        assert "late" in kept_files and "big" in kept_files, f"the rollback copy lacks files: {kept_files}"
+        k.apply(app_pod("mv-2", "mv", ["sh", "-c", "cat /d/f /d/late; stat -c %i /d/f /d/hard; wc -c < /d/big; sleep 600"]))
         k.wait_for("mv-2 running", lambda: k.get("-n", NS, "pod", "mv-2")["status"].get("phase") == "Running", timeout=150)
         assert k.get("-n", NS, "pod", "mv-2")["spec"]["nodeName"] == mv["other"], "the pod is not on the target node"
         got = k.wait_for("mv-2 output", lambda: k.kc("-n", NS, "logs", "mv-2").stdout.split())
-        assert got[0] == "data", f"the file did not come along: {got}"
-        assert got[1] == got[2], f"the hard link was lost: {got}"
-        assert got[3] == "3000000", f"the big file is not whole: {got}"
+        assert got[:3] == ["data", "changed", "late"], f"the files did not come along, or the last pass lost a change: {got}"
+        assert got[3] == got[4], f"the hard link was lost: {got}"
+        assert got[5] == "3000000", f"the big file is not whole: {got}"
         k.kc("-n", NS, "delete", "pod", "mv-2", "--wait=true", "--timeout=90s")
-    rep.case("move: a full move through the door (the source agent played by the test) replaces the PV and the data arrives", switched)
+    rep.case("move: a full move with the real agents (passes while the pod runs, last pass after it stops) replaces the PV and the data arrives", with_logs(switched))
 
     def confirmed():
         assert pv_ann("moved-from") is not None
