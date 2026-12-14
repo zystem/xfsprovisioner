@@ -312,11 +312,16 @@ The agent sets `xfsprovisioner.example/ready=true` on its node only when the pre
 fails it removes the label (or sets `false`) at once. The scheduler then does not put
 new pods with these volumes on that node. Running pods are not evicted.
 
-### 5.5 Flow: move a volume to another node (design, not built)
+### 5.5 Flow: move a volume to another node (provisioner half built; the copying is not)
 
-Status: a design from 2026-12-13, based on the spike in 4.3. **Nothing in this section
-is built or run.** The part that is least certain is the switch of the PV (step 4);
-section 13 lists what must be tried first.
+Status: a design from 2026-12-13, based on the spikes in 4.3 and 4.4. **Built and run
+(2026-12-14, off unless the provisioner has `--enable-move`):** the part of the provisioner: steps
+1, 4 (the switch, tried on the Talos test cluster), 5 (the provisioner's part), 6 (the end of the rollback
+copy) and 7, with the agents' signals played by a test. **Not built:** everything that the agents do
+(the incoming directory, the door and the rsync passes of steps 2 and 3, the rename of the directory,
+the `done` of the target agent). The agents' side of the contract is the PV annotations
+`move-target` (read), `move-passes-done`, `move-source-idle`, `move-final-done` and `move-error` (written),
+described in [docs/reference/storageclass.md](docs/reference/storageclass.md).
 
 **Why.** A pinned volume (5.1c) stays on its node, and the volume is not highly
 available. Sometimes a person or a balancer (such as `kubik`) wants to move a workload

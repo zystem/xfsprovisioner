@@ -31,6 +31,12 @@ type Provisioner struct {
 	Poll time.Duration
 	// Metrics may be nil.
 	Metrics *observe.Provisioner
+	// EnableMove turns on the move of a volume to another node (SPEC 5.5). Off by default.
+	EnableMove bool
+	// Requeue asks for the PVC key ("pvc/<namespace>/<name>") to be synced again after a time;
+	// may be nil. Now is the clock; nil means time.Now.
+	Requeue func(key string, after time.Duration)
+	Now     func() time.Time
 }
 
 func (p *Provisioner) count(result string) {

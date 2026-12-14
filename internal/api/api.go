@@ -36,6 +36,30 @@ const (
 	// (SPEC 5.5, step 6).
 	AnnMovedFrom = Group + "/moved-from"
 
+	// The move of a volume to another node (SPEC 5.5). On the PVC: the caller
+	// sets AnnMoveTo (and AnnMoveConfirm); the provisioner writes AnnMoveState and
+	// AnnMoveJournal.
+	AnnMoveTo      = Group + "/move-to"
+	AnnMoveState   = Group + "/move-state"
+	AnnMoveConfirm = Group + "/move-confirm"
+	AnnMoveJournal = Group + "/move-journal"
+
+	// On the PV, written by the provisioner so that the agents need not read the PVC:
+	// the accepted target and the state (the same words as on the PVC).
+	AnnMoveTarget = Group + "/move-target"
+	// AnnMovedAt is the time (RFC 3339) at which the new PV of a moved volume was
+	// made; the rollback copy is kept for rollbackTTL from then.
+	AnnMovedAt = Group + "/moved-at"
+	// Signals of the agents on the PV (SPEC 5.5): the source agent writes
+	// AnnMovePassesDone (the number of finished passes while the pod runs),
+	// AnnMoveSourceIdle (the time since when no pod of the node uses the PVC; the
+	// directory is renamed after it) and AnnMoveFinalDone (the last pass is finished);
+	// either agent writes AnnMoveError (a reason) when it cannot go on.
+	AnnMovePassesDone = Group + "/move-passes-done"
+	AnnMoveSourceIdle = Group + "/move-source-idle"
+	AnnMoveFinalDone  = Group + "/move-final-done"
+	AnnMoveError      = Group + "/move-error"
+
 	// AnnSelectedNode is the standard PVC annotation that the scheduler sets
 	// for a class with volumeBindingMode WaitForFirstConsumer.
 	AnnSelectedNode = "volume.kubernetes.io/selected-node"

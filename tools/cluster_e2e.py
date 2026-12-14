@@ -201,7 +201,7 @@ def setup(k, nodes, tmp, procs, rep):
              "--min-free-percent=1"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
     procs.append(subprocess.Popen(
         ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
-         "/tmp/provisioner", "--lease-name=xfsp-e2e"], stdout=subprocess.DEVNULL,
+         "/tmp/provisioner", "--lease-name=xfsp-e2e", "--enable-move"], stdout=subprocess.DEVNULL,
         stderr=open(tmp / "provisioner.log", "w"), text=True))
 
 
@@ -582,10 +582,121 @@ def pinned_scenarios(k, nodes, rep, state):
         state["pin_node"] = other
     rep.case("pinned: a PV made again on another node is accepted by that agent (directory, quota, ack)", replaced_on_other_node)
 
+    move_scenarios(k, nodes, rep, state)
+
     def delete():
         k.kc("-n", NS, "delete", "pvc", "pin", "--wait=true", "--timeout=60s")
         k.wait_for("PV gone", lambda: k.kc("get", "pv", state["pin_pv"], check=False).returncode != 0, timeout=60)
     rep.case("pinned: deleting the PVC removes the PV", delete)
+
+
+def move_scenarios(k, nodes, rep, state):
+    """The provisioner half of the move of a volume (SPEC 5.5). The agents do not copy yet: the test plays
+    them by writing their signals on the PV. The data therefore does not travel, and the test says so."""
+    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+           "metadata": {"name": "mv", "namespace": NS, "annotations": {f"{GROUP}/size": "8Mi"}},
+           "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": PINNED,
+                    "resources": {"requests": {"storage": "1Gi"}}}}
+    mv = {}
+
+    def ann(kind, name, **kv):
+        for key, val in kv.items():
+            k.kc(*(["-n", NS] if kind == "pvc" else []), "annotate", kind, name, f"{GROUP}/{key.replace('_', '-')}={val}", "--overwrite")
+
+    def unann(kind, name, key):
+        k.kc(*(["-n", NS] if kind == "pvc" else []), "annotate", kind, name, f"{GROUP}/{key}-")
+
+    def pvc_ann(key):
+        return k.get("-n", NS, "pvc", "mv")["metadata"].get("annotations", {}).get(f"{GROUP}/{key}")
+
+    def pv_ann(key):
+        return k.get("pv", mv["pv"])["metadata"].get("annotations", {}).get(f"{GROUP}/{key}")
+
+    def state_is(want, timeout=30):
+        return k.wait_for(f"move-state {want}", lambda: pvc_ann("move-state") == want or (want.endswith("*") and (pvc_ann("move-state") or "").startswith(want[:-1])) and pvc_ann("move-state"), timeout=timeout, every=1)
+
+    def prepare():
+        k.apply(pvc)
+        k.apply(app_pod("mv-1", "mv", ["sh", "-c", "echo data > /d/f; sleep 600"]))
+        k.wait_for("mv-1 running", lambda: k.get("-n", NS, "pod", "mv-1")["status"].get("phase") == "Running", timeout=150)
+        mv["node"] = k.get("-n", NS, "pod", "mv-1")["spec"]["nodeName"]
+        mv["other"] = [n for n in nodes if n != mv["node"]][0]
+        mv["pv"] = k.get("-n", NS, "pvc", "mv")["spec"]["volumeName"]
+        mv["olduid"] = k.get("pv", mv["pv"])["metadata"]["uid"]
+        k.kc("-n", NS, "delete", "pod", "mv-1", "--wait=true", "--timeout=90s")
+    rep.case("move: a pinned volume is made for the test", prepare)
+
+    def refused():
+        ann("pvc", "mv", move_to="no-such-node")
+        got = state_is("failed*", 30)
+        assert "does not exist" in got, got
+        time.sleep(6)
+        assert pvc_ann("move-state") == got, "a failed move changed by itself"
+        ann("pvc", "mv", move_to=mv["node"])  # the node it is on
+        time.sleep(3)
+        assert pvc_ann("move-state") == got, "a failed move is not sticky"
+        unann("pvc", "mv", "move-to")
+        k.wait_for("failed state cleared", lambda: pvc_ann("move-state") is None, timeout=30)
+        assert pv_ann("move-target") is None, "a refused move marked the PV"
+    rep.case("move: a move to a missing node is refused with the reason, and is cleared when move-to goes", refused)
+
+    def cancelled():
+        ann("pvc", "mv", move_to=mv["other"])
+        state_is("copying")
+        assert pv_ann("move-target") == mv["other"]
+        ann("pv", mv["pv"], move_passes_done=1)
+        time.sleep(4)
+        assert pvc_ann("move-state") == "copying", "one pass is not enough (movePasses is 2)"
+        unann("pvc", "mv", "move-to")
+        k.wait_for("cancelled", lambda: pvc_ann("move-state") is None and pv_ann("move-target") is None, timeout=30)
+        assert pv_ann("move-passes-done") is None, "a signal of the cancelled move is left"
+        assert k.get("pv", mv["pv"])["metadata"]["uid"] == mv["olduid"], "a cancelled move changed the PV"
+    rep.case("move: a move cancelled before the switch leaves no trace", cancelled)
+
+    def kept(node):
+        return metric(metrics_of(k, node), "xfsprovisioner_kept_volumes")
+
+    def switched():
+        mv["kept_before"] = kept(mv["node"])  # earlier cases leave kept volumes too
+        ann("pvc", "mv", move_to=mv["other"])
+        state_is("copying")
+        ann("pv", mv["pv"], move_passes_done=2)
+        state_is("ready-to-stop")
+        ann("pv", mv["pv"], move_source_idle="2026-12-14T00:00:00Z")
+        state_is("final-copy")
+        ann("pv", mv["pv"], move_final_done="true")
+        state_is("done", 60)
+        assert pvc_ann("move-to") is None and pvc_ann("move-journal") is None, "move-to or the journal is left on the PVC"
+        pv = k.get("pv", mv["pv"])
+        a = pv["metadata"]["annotations"]
+        assert pv["metadata"]["uid"] != mv["olduid"], "the PV was not replaced"
+        assert a[f"{GROUP}/node"] == mv["other"], a
+        assert a[f"{GROUP}/moved-from"].startswith(f"{mv['node']}:") and a[f"{GROUP}/moved-from"].endswith(":" + mv["olduid"]), a
+        assert pv["spec"]["persistentVolumeReclaimPolicy"] == "Delete", pv["spec"]["persistentVolumeReclaimPolicy"]
+        k.wait_for("PVC Bound again", lambda: k.get("-n", NS, "pvc", "mv")["status"].get("phase") == "Bound", timeout=30)
+        # The agent of the target node accepts the new PV: it makes the directory and acks.
+        k.wait_for("ack of the target node", lambda: f"ack.{GROUP}/{mv['other']}" in k.get("pv", mv["pv"])["metadata"]["annotations"], timeout=60)
+        # The agent of the source node keeps its old directory as a rollback copy.
+        k.wait_for("the old node counts a kept volume", lambda: kept(mv["node"]) == mv["kept_before"] + 1, timeout=40, every=3)
+        k.apply(app_pod("mv-2", "mv", ["sh", "-c", "ls /d; sleep 600"]))
+        k.wait_for("mv-2 running", lambda: k.get("-n", NS, "pod", "mv-2")["status"].get("phase") == "Running", timeout=150)
+        assert k.get("-n", NS, "pod", "mv-2")["spec"]["nodeName"] == mv["other"], "the pod is not on the target node"
+        out = k.kc("-n", NS, "logs", "mv-2").stdout.split()
+        assert "f" not in out, f"the file came along without a copy: {out}"  # the agents do not copy yet
+        k.kc("-n", NS, "delete", "pod", "mv-2", "--wait=true", "--timeout=90s")
+    rep.case("move: a full move (agents played by the test) replaces the PV on the target node; the data does not travel yet", switched)
+
+    def confirmed():
+        assert pv_ann("moved-from") is not None
+        ann("pvc", "mv", move_confirm="true")
+        k.wait_for("moved-from dropped", lambda: pv_ann("moved-from") is None and pvc_ann("move-confirm") is None, timeout=30)
+        k.wait_for("the old node counts no kept volume", lambda: kept(mv["node"]) == mv["kept_before"], timeout=40, every=3)
+    rep.case("move: move-confirm drops the rollback copy", confirmed)
+
+    def cleanup():
+        k.kc("-n", NS, "delete", "pvc", "mv", "--wait=true", "--timeout=60s")
+        k.wait_for("PV gone", lambda: k.kc("get", "pv", mv["pv"], check=False).returncode != 0, timeout=60)
+    rep.case("move: deleting the PVC removes the new PV", cleanup)
 
 
 def orphan_counted(k, nodes):

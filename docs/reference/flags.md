@@ -26,5 +26,6 @@ with two dashes; Go accepts one or two. A change of a flag needs a restart of th
 | `--lease-namespace` | `$POD_NAMESPACE` | Namespace of the Lease. Required. |
 | `--lease-name` | `xfsprovisioner` | Name of the Lease. Only the holder works; the others wait. |
 | `--workers` | `4` | Parallel syncs. A new PVC may wait up to `ackWait` for the acks. |
+| `--enable-move` | `false` | Drive the move of a volume to another node: the annotation `move-to` on the PVC ([use.md](../use.md#move-a-volume-to-another-node-experimental)). Experimental: the agents do not copy the data yet, so a move does not finish by itself. |
 | `--metrics-addr` | `:9090` | As for the agent. |
 | `--kubeconfig` | in-cluster | Path of a kubeconfig. |

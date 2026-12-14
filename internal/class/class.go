@@ -23,11 +23,19 @@ type Params struct {
 	AckWait          time.Duration
 	// MaxFileAge: 0 means files are never removed (the default).
 	MaxFileAge time.Duration
+	// The move of a volume to another node (SPEC 5.5).
+	MovePasses    int           // passes while the pod runs, before the caller stops it
+	MoveQuiet     time.Duration // how long no pod may use the volume before the last pass
+	RollbackTTL   time.Duration // how long the old directory is kept after a move
+	MoveBandwidth uint64        // bytes per second, 0 means no limit
 }
 
 // MinOrphanTTL is the shortest time a directory without a PV is kept, so that
 // a reader can finish the files.
 const MinOrphanTTL = 10 * time.Minute
+
+// MinRollbackTTL is the shortest time the old directory of a moved volume is kept.
+const MinRollbackTTL = 10 * time.Minute
 
 // MinMaxFileAge is the shortest maxFileAge: a typo such as "30s" must not
 // empty a volume.
@@ -36,7 +44,8 @@ const MinMaxFileAge = time.Hour
 // Parse reads and checks the parameters. Unknown keys are an error: a typo
 // would otherwise be silently ignored.
 func Parse(p map[string]string, parseSize func(string) (uint64, error)) (Params, error) {
-	out := Params{Mode: 0o770, MaxVolumePercent: 50, OrphanTTL: 15 * time.Minute, AckWait: 10 * time.Second}
+	out := Params{Mode: 0o770, MaxVolumePercent: 50, OrphanTTL: 15 * time.Minute, AckWait: 10 * time.Second,
+		MovePasses: 2, MoveQuiet: 15 * time.Second, RollbackTTL: 24 * time.Hour}
 	for k, v := range p {
 		switch strings.ToLower(k) {
 		case "basepath":
@@ -94,6 +103,30 @@ func Parse(p map[string]string, parseSize func(string) (uint64, error)) (Params,
 				return out, fmt.Errorf("ackWait %q must be a duration from 0 to 2m", v)
 			}
 			out.AckWait = d
+		case "movepasses":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 10 {
+				return out, fmt.Errorf("movePasses %q must be a number from 1 to 10", v)
+			}
+			out.MovePasses = n
+		case "movequiet":
+			d, err := time.ParseDuration(v)
+			if err != nil || d < time.Second || d > 10*time.Minute {
+				return out, fmt.Errorf("moveQuiet %q must be a duration from 1s to 10m", v)
+			}
+			out.MoveQuiet = d
+		case "rollbackttl":
+			d, err := time.ParseDuration(v)
+			if err != nil || d < MinRollbackTTL {
+				return out, fmt.Errorf("rollbackTTL %q must be a duration of at least %s", v, MinRollbackTTL)
+			}
+			out.RollbackTTL = d
+		case "movebandwidth":
+			n, err := parseSize(v)
+			if err != nil {
+				return out, fmt.Errorf("moveBandwidth: %w", err)
+			}
+			out.MoveBandwidth = n
 		default:
 			return out, fmt.Errorf("unknown StorageClass parameter %q", k)
 		}
