@@ -43,6 +43,20 @@ func (f *fakeVolumes) Scan() ([]volume.Info, error) {
 	return out, nil
 }
 func (f *fakeVolumes) UsageByProject(uint32) (xfsquota.Usage, error) { return f.usage, nil }
+func (f *fakeVolumes) Rename(from, to string) error {
+	v, ok := f.dirs[from]
+	if !ok {
+		return fmt.Errorf("no directory %s", from)
+	}
+	if _, taken := f.dirs[to]; taken {
+		return fmt.Errorf("directory %s exists", to)
+	}
+	f.dirs[to], f.owner[to] = v, f.owner[from]
+	delete(f.dirs, from)
+	delete(f.owner, from)
+	return nil
+}
+
 func (f *fakeVolumes) Remove(name, uid string) error {
 	f.removed = append(f.removed, name)
 	delete(f.dirs, name)

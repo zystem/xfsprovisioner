@@ -56,8 +56,8 @@ agent:
     - operator: Exists
   priorityClassName: system-node-critical
   podAnnotations: {}
-  # The door for moving a volume to this node (SPEC 6.9). Experimental: only the receiving
-  # side is built, so a move cannot finish by itself. It opens a TLS port on the node.
+  # The door for moving a volume to or from this node (SPEC 6.9). Experimental. It opens a TLS
+  # port on the node and projects the token that the agent shows to the door of another node.
   door:
     enabled: false
     port: 8443

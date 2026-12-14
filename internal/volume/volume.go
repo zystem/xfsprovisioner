@@ -362,6 +362,26 @@ func (s *Store) Applied(name string) (uint64, bool, error) {
 	return u.HardBytes, true, nil
 }
 
+// MovedSuffix ends the name of the directory of a volume that is moving away: the source agent renames the
+// directory to it when the pod is gone, so a pod that starts on this node finds no path (SPEC 5.5, step 3).
+const MovedSuffix = ".moved"
+
+// Rename renames a directory under the base to a name that is not used. The marker and the project of the
+// directory stay, so its limit stays too. It never replaces anything.
+func (s *Store) Rename(from, to string) error {
+	for _, n := range []string{from, to} {
+		if n == "" || n == "." || n == ".." || strings.ContainsAny(n, "/\x00") {
+			return fmt.Errorf("bad directory name %q", n)
+		}
+	}
+	if _, err := s.root.Lstat(to); err == nil {
+		return fmt.Errorf("directory %s exists", to)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return s.root.Rename(from, to)
+}
+
 // IncomingPrefix starts the marker of a directory that a move is filling. It holds the UID of
 // the PV that is being moved, so the directory is not mistaken for the volume of another PV.
 const IncomingPrefix = "incoming:"

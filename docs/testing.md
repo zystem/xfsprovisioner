@@ -81,8 +81,7 @@ move twice (the second with a PVC from a cache that was behind) and the second a
 that an agent had written meanwhile, `move-incoming` among them. That most likely explains one run of the
 cluster case in which the door answered `REFUSED` to the first push (the log was not kept then; the test
 now prints the log of the target agent when a push fails). Accepting again now only brings the PVC up to the
-PV and keeps the signals (`TestAcceptingAgainDoesNotClearTheSignals`). Not run: the agent of the source node (nothing sends the data by itself),
-a hostile sender, millions of files, a restart of the target agent in the middle of a move.
+PV and keeps the signals (`TestAcceptingAgainDoesNotClearTheSignals`). Not run: a hostile sender, millions of files, a restart of the target agent in the middle of a move.
 
 **The chart with the door on** (`tools/chart_cluster_check.py`, 2026-12-14, Talos test cluster, 3 cases, 0 failed):
 the arguments of the agent name the ServiceAccount of the chart (`<namespace>/<name>-agent`) and the port, and
@@ -106,9 +105,7 @@ cancel leaves no trace and does nothing once the switch began; a new target rest
 error fails it; `move-confirm` and `rollbackTTL` end the rollback copy; a move back after `done` is another
 move; and `Run` drives a move from PVC and PV events. `tools/cluster_e2e.py --only-pinned` on the Talos test
 cluster: 16 cases, 0 failed, among them 6 new `move:` cases: refused (and sticky, and cleared), cancelled, a full
-move with the agents played by the test (the PV is really replaced on the target node: the PVC is Bound again,
-the target agent acks, the source agent keeps one kept volume more, a pod starts on the target node and its
-directory is empty, because nothing copies), and `move-confirm`. Not run: a move with copying, a workload
+move with the real agents (see below), and `move-confirm`. Not run: a workload
 that uses the volume while the PV is replaced, a provisioner that stops in the middle of the switch on the
 cluster (only in unit tests), the chart value `provisioner.enableMove` in a cluster.
 
@@ -139,7 +136,7 @@ keep nothing; a cache that is behind cannot remove it (the API server is asked).
 that makes a PV again on another node (`--only-pinned`, 10 of 10, the binaries of the branch)
 also checks that the old node counts one kept volume, its orphan count does not grow and the
 directory stays. Not run: waiting for `orphanTTL` on the cluster (the minimum is 10 minutes), and a
-move that makes `moved-from` itself (not built).
+move that makes `moved-from` itself (a move does make it now, see the move cases of `cluster_e2e.py`; its end by `rollbackTTL` is not run).
 
 ## What was run for Go 1.27.5 (2026-12-13)
 
@@ -169,3 +166,35 @@ the CI workflows.
   SELinux with a non-root app, a StatefulSet with `volumeClaimTemplates`, a Deployment
   with `Recreate`, an upgrade, and the alert drills.
 - The nodes were the three workers of one cluster; nothing else.
+
+## The move with the real agents (2026-12-14)
+
+`tools/cluster_e2e.py --only-pinned` on the Talos test cluster, 3 workers, the binaries of the branch and
+the rsync of the image: **16 cases, 0 failed.** The test does only what the caller does: it sets `move-to`
+on a PVC whose pod runs and, when the state is `ready-to-stop`, writes into the volume and deletes the
+pod. The agents do the rest: two passes through the door while the pod runs (the first sent 3,000,005
+bytes, the next ones 0), the quiet time, the rename of the directory to `<directory>.moved`, the last
+pass (`--checksum`, 18 bytes: the data written after the passes), and the switch. After `done` a pod on the
+target node reads the file and the line written after the passes, sees the hard link and the whole 3 MB
+file; the old node has `<directory>.moved` with the data and no empty directory of the old name, and
+counts one kept volume more. A cancel in `ready-to-stop` leaves no signal on the PV. `move-confirm` ends
+the rollback copy. `tools/cluster_fs_test.py` on a real XFS: 22 tests of the volume store (with the new
+rename: marker, project and limit stay, nothing is replaced, no name leaves the base), 4 of the preflight,
+0 failed. Unit tests of the source agent (`internal/agent/source_test.go`, `-race`, 30 runs): passes and their
+number, no data before the target says it is ready, no stale signal after a cancel, the quiet time and its
+restart when a pod comes back, the rename and the last pass, the way back when a pod returns before the
+rename and when the move ends after it, a rollback copy in the way, retries and the number of failures,
+`BUSY`. `internal/door` (`push_test.go`): the arguments and the environment of rsync, what it refuses.
+
+**Found by the cluster test:** the agent put the renamed directory back while the state was `switching`
+(it took "not moving away" for "the move ended"), so the PV was replaced and the data was in the wrong
+place; the directory now goes back only when the PV has no `move-target` (`TestSourceKeepsTheRenamedDirectoryWhileTheProvisionerSwitches`,
+which fails on the old code). **Test setup:** the agents that are installed in the same cluster
+(`xfsprovisioner` 0.2.0) share the XFS, the node label and the number of the quota project that the probe
+uses with the agents of the test, and made both fail their probes at random (`no space left on device`,
+`gave <nil>, wanted ENOSPC`) and flip the label, so some runs failed before the move began. They were
+scaled to 0 (a node selector that matches no node, then removed) during the last run, with the user's yes.
+**Not run:** the bandwidth limit (`moveBandwidth`), `rollbackTTL` to its end after a real move, a move
+back with the kept directory as the base, a restart of an agent in the middle of a move, a hostile
+sender, a volume with millions of files, the chart with an image that has the door (none is published),
+`maxFileAge` on a volume that is moving.

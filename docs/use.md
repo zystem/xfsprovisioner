@@ -58,17 +58,20 @@ kubectl annotate pvc <name> xfsprovisioner.example/move-to=<node>
 kubectl get pvc <name> -o jsonpath='{.metadata.annotations.xfsprovisioner\.example/move-state}'
 ```
 
-**Status: the provisioner and the agent of the target node are built; the agent of the source node
-is not.** It is off unless the provisioner runs with `--enable-move` (chart value
-`provisioner.enableMove`) and the agents run with the door (`agent.door.enabled`). The state machine, the
-replacement of the PV, the rollback copy, the incoming directory and the door work, but **nothing sends the
-data yet**: after `move-to` the state stays `copying` until the agent of the source node writes its
-signals on the PV, so do not use it on real data.
+**Status: experimental, off by default.** It needs the provisioner with `--enable-move` (chart value
+`provisioner.enableMove`) and the agents with the door (`agent.door.enabled`; the door needs an agent
+image that has it, 0.2.0 has not). The flow, in short: the target agent makes an incoming directory;
+the source agent copies the data while the pod runs (`movePasses` times); the state is then
+`ready-to-stop` and you scale the workload to 0; after `moveQuiet` without a pod the source directory is
+renamed to `<directory>.moved`, the last pass runs, and the PV is replaced by one on the target node
+(`done`). The old directory stays for `rollbackTTL`. The caller waits for `done` and scales up. It is run
+on a test cluster only (see [testing.md](testing.md)): do not use it on data you cannot lose.
 The flow and the states are in [../SPEC.md](../SPEC.md) 5.5; the annotations are in
 [reference/storageclass.md](reference/storageclass.md#annotations-and-labels).
 
-Not run: a move with copying (the agents are the next step), a workload that uses the volume while
-it is replaced.
+Not run: a workload that uses the volume while it is replaced, a move back with the kept directory as
+the base, `rollbackTTL` to its end, a restart of an agent in the middle of a move, a volume with millions
+of files.
 
 ## Where the data is
 

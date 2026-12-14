@@ -64,6 +64,7 @@ func main() {
 		doorSA    = flag.String("door-service-account", "", "namespace/name of the ServiceAccount of the agents: only a pod with it may open the door")
 		rsyncPath = flag.String("rsync", "/usr/bin/rsync", "the rsync binary that the door runs")
 		doorTemp  = flag.String("door-temp-dir", "/run/xfsprovisioner/door", "where the door puts the configuration of a session")
+		moveToken = flag.String("move-token-file", "/var/run/secrets/xfsprovisioner-move/token", "a projected ServiceAccount token with the audience xfsprovisioner-move, which this agent sends to the door of the target node when it moves a volume away")
 		once      = flag.Bool("once", false, "run one preflight on --base-path, print the result and exit (0 only when ready)")
 	)
 	flag.Parse()
@@ -170,6 +171,10 @@ func main() {
 	var fsSize, fsFree uint64
 	ag := &agent.Agent{Node: *node, ClassName: names[0], AlsoClasses: names[1:], Params: params, Client: cs, Events: rec, FSSize: func() uint64 { return fsSize }, FSFree: func() uint64 { return fsFree }, DoorSA: *doorSA, Log: log,
 		PodsUsing: func() (map[string]bool, error) { return podsUsing(podInf.Lister()) }}
+	if *doorAddr != "" {
+		ag.Background = ctx
+		ag.Push = pusher(cs, *rsyncPath, *moveToken)
+	}
 	synced := false // the first full pass finished without an error
 
 	if *doorAddr != "" {
@@ -317,4 +322,21 @@ func startDoor(ctx context.Context, log *slog.Logger, cs kubernetes.Interface, n
 	}()
 	log.Info("door open", "addr", ln.Addr().String(), "fingerprint", pin)
 	return nil
+}
+
+// pusher is the client of the door for the agent as the source of a move (SPEC 6.9): rsync, with this binary as
+// its remote shell. A node that runs without the door can neither receive nor send a volume.
+func pusher(cs kubernetes.Interface, rsync, tokenFile string) func(context.Context, agent.PushRequest) (string, error) {
+	return func(ctx context.Context, r agent.PushRequest) (string, error) {
+		self, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		addr, pin, err := door.Lookup(ctx, cs, r.Target)
+		if err != nil {
+			return "", err
+		}
+		return door.Push(ctx, door.PushConfig{Rsync: rsync, Self: self, Addr: addr, Pin: pin, TokenFile: tokenFile,
+			Volume: r.PV, Src: r.Dir, Checksum: r.Final, Bandwidth: r.Bandwidth, Timeout: 24 * time.Hour})
+	}
 }

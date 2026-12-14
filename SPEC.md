@@ -51,7 +51,7 @@ setting in section 9).
 Non-goals:
 
 - replicating data, or keeping it when a node is lost (the volume is not highly available);
-  a planned move of one volume by an operator is designed in section 5.5, not built;
+  a planned move of one volume by an operator is built behind a switch (section 5.5), experimental;
 - real `ReadWriteMany`, snapshots, cloning, block volumes;
 - formatting or mounting disks (DirectPV and LINSTOR do that);
 - a CSI driver, or support for `volumeMode: Block`;
@@ -312,17 +312,19 @@ The agent sets `xfsprovisioner.example/ready=true` on its node only when the pre
 fails it removes the label (or sets `false`) at once. The scheduler then does not put
 new pods with these volumes on that node. Running pods are not evicted.
 
-### 5.5 Flow: move a volume to another node (provisioner and target agent built; the source agent is not)
+### 5.5 Flow: move a volume to another node (built, off by default, experimental)
 
 Status: a design from 2026-12-13, based on the spikes in 4.3 and 4.4. **Built and run
 (2026-12-14, off unless the provisioner has `--enable-move`):** the part of the provisioner: steps
 1, 4 (the switch, tried on the Talos test cluster), 5 (the provisioner's part), 6 (the end of the rollback
 copy) and 7, and **the agent of the target node** (2026-12-14): the incoming directory with the limit and
 the room check, the door with its policy, and the adoption of the directory when the PV has been replaced
-(step 5). **Not built:** what the agent of the **source** node does: the rsync passes of steps 2 and 3,
-`move-passes-done`, `move-source-idle`, `move-final-done`, the rename of the directory to `.moved`.
-The test plays that agent, with the real rsync, `agent rsh` and the door, so the data does arrive. The
-contract is the PV annotations `move-target`, `move-incoming`, `move-passes-done`, `move-source-idle`,
+(step 5), and **the agent of the source node** (2026-12-14): the rsync passes of steps 2 and 3
+(`move-passes-done`), the quiet time (`move-source-idle`), the rename of the directory to `.moved`, the
+last pass (`move-final-done`), and the way back of the directory when the move ends without a switch.
+It runs behind the same switches, from the agent that has the door on (`--door-addr`): that agent can be
+both the target and the source of a move. A full move with the real agents, the real rsync and a pod that
+runs, is run by `tools/cluster_e2e.py` (see docs/testing.md). The contract is the PV annotations `move-target`, `move-incoming`, `move-passes-done`, `move-source-idle`,
 `move-final-done` and `move-error`, described in
 [docs/reference/storageclass.md](docs/reference/storageclass.md).
 
@@ -367,7 +369,12 @@ Steps:
    starts on the old node after this finds no path and waits instead of writing to stale
    data. The source agent then does one more pass with `--checksum` (the quick check
    misses a same-size change in the same second, 4.3) and `--delete`. If a pod used the
-   PVC again before the rename, the move goes back to `ready-to-stop`.
+   PVC again before the rename, the agent takes `move-source-idle` back and the move goes back to
+   `ready-to-stop`. After the rename there is no way back for the move, but the directory comes
+   back to its name when the move ends without a switch (cancel or failure: `move-target` is gone
+   from the PV); while `move-target` is on the PV (also in `switching`) it stays renamed. If a
+   directory `<directory>.moved` exists already (the rollback copy of an older move), the move fails
+   before the rename with `move-error`.
 4. **`switching`** (provisioner). The affinity of a PV cannot be changed and a PVC cannot
    be bound to another PV, so the PV is replaced by one of the same name:
    1. write the new PV to `move-journal`: the same name and `claimRef`, `nodeAffinity`
@@ -537,13 +544,20 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
   `REFUSED` or `BUSY` (a session is running on that directory; there is one for each
   incoming directory). Built in `internal/door` and run on two nodes of the Talos test
   cluster by `tools/door_e2e.py` (the policy there is a fixed one; the real policy is the
-  state of the move and is not built).
+  state of the move, in `internal/agent/move.go`).
 - **Rights.** The agent needs `CAP_SYS_CHROOT`, `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE`
   and `CAP_MKNOD` for the daemon (the spike ran privileged; the smallest set is not
   worked out). It starts the daemon with an argument list and waits for it with
   `StdinPipe` (see 4.4), and kills it when the connection ends.
-- **Options.** `-aHSX --numeric-ids --delete --partial`, and `--checksum` on the last
-  pass; `--bwlimit` from `moveBandwidth`.
+- **Options.** `-aHAXS --numeric-ids --delete --partial --stats` and the filter `-x user.xfsprovisioner.*`
+  on the sender (the receiver has it in its module too), `--checksum` on the last pass and `--bwlimit`
+  from `moveBandwidth` (in KiB/s, at least 1). Built by `door.Push` as an argument list, with the door's
+  address, pin, token file and volume in the environment of rsync for `agent rsh`.
+- **Runs of rsync.** One run at a time for a PV, in the background of the agent. A failed run waits
+  `10 s` times the number of failures (at most 2 min) before the next. `BUSY` from the door is not a failure
+  (a killed run holds the module for a moment); after 8 other failures in a row the agent writes
+  `move-error` and the move fails. A run that ends after the move was cancelled or switched writes no
+  signal (the PV is read again and the same move must still run).
 
 ### 6.8 StorageClass parameters
 
