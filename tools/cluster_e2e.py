@@ -529,6 +529,46 @@ def pinned_scenarios(k, nodes, rep, state):
         # The floating class must still refuse it (the case of the refused access mode covers RWO there).
     rep.case("pinned: ReadWriteOnce lets two pods share the volume, both on its node", read_write_once)
 
+    def replaced_on_other_node():
+        """The PV made by the provisioner is deleted and made again on another node (step 4 of SPEC 5.5)."""
+        old, node = state["pin_pv"], state["pin_node"]
+        other = [n for n in nodes if n != node][0]
+        pv = k.get("pv", old)
+        uid = k.get("-n", NS, "pvc", "pin")["metadata"]["uid"]
+        k.kc("patch", "pv", old, "--type=merge", "-p", '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}')
+        k.kc("delete", "pv", old, "--wait=false")
+        k.kc("patch", "pv", old, "--type=merge", "-p", '{"metadata":{"finalizers":null}}')
+        k.wait_for("old PV gone", lambda: k.kc("get", "pv", old, check=False).returncode != 0, timeout=30)
+        host = k.get("node", other)["metadata"]["labels"]["kubernetes.io/hostname"]
+        ann = {a: v for a, v in pv["metadata"]["annotations"].items() if not a.startswith(f"ack.{GROUP}/")}
+        ann[f"{GROUP}/node"] = other
+        ann[f"{GROUP}/moved-from"] = f"{node}:{pv['spec']['local']['path']}:{pv['metadata']['uid']}"
+        for t in pv["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"]:
+            for e in t["matchExpressions"]:
+                if e["key"] == "kubernetes.io/hostname":
+                    e["values"] = [host]
+        new = {"apiVersion": "v1", "kind": "PersistentVolume",
+               "metadata": {"name": old, "annotations": ann, "labels": pv["metadata"].get("labels", {})},
+               "spec": {**{key: val for key, val in pv["spec"].items() if key != "claimRef"},
+                        "claimRef": {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "pin",
+                                     "namespace": NS, "uid": uid}}}
+        k.apply(new)
+        k.wait_for("PVC bound again", lambda: k.get("-n", NS, "pvc", "pin")["status"].get("phase") == "Bound", timeout=30)
+        k.wait_for("ack of the target node", lambda: f"ack.{GROUP}/{other}" in k.get("pv", old)["metadata"]["annotations"], timeout=60)
+        time.sleep(12)  # two agent intervals: the old node must not ack a PV pinned elsewhere
+        acks = sorted(x for x in k.get("pv", old)["metadata"]["annotations"] if x.startswith(f"ack.{GROUP}/"))
+        assert acks == [f"ack.{GROUP}/{other}"], acks
+        left = k.kc("-n", NS, "exec", f"agent-{other}", "--", "ls", BASE).stdout.split()
+        assert any(x.startswith("xfsp-e2e_pin_") for x in left), f"no directory on {other}: {left}"
+        k.apply(app_pod("pin-4", "pin", ["sh", "-c", "ls /d; df -k /d | tail -1; dd if=/dev/zero of=/d/f bs=1M count=20 2>&1; sleep 600"]))
+        k.wait_for("pin-4 running", lambda: running("pin-4"), timeout=150)
+        assert k.get("-n", NS, "pod", "pin-4")["spec"]["nodeName"] == other, "the pod is not on the target node"
+        out = k.wait_for("dd finished", lambda: "No space left" in k.kc("-n", NS, "logs", "pin-4").stdout and k.kc("-n", NS, "logs", "pin-4").stdout)
+        assert "8192" in out, "the quota is not applied on the target node:\n" + out
+        k.kc("-n", NS, "delete", "pod", "pin-4", "--wait=true", "--timeout=90s")
+        state["pin_node"] = other
+    rep.case("pinned: a PV made again on another node is accepted by that agent (directory, quota, ack)", replaced_on_other_node)
+
     def delete():
         k.kc("-n", NS, "delete", "pvc", "pin", "--wait=true", "--timeout=60s")
         k.wait_for("PV gone", lambda: k.kc("get", "pv", state["pin_pv"], check=False).returncode != 0, timeout=60)
