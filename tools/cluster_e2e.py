@@ -535,6 +535,12 @@ def pinned_scenarios(k, nodes, rep, state):
         other = [n for n in nodes if n != node][0]
         pv = k.get("pv", old)
         uid = k.get("-n", NS, "pvc", "pin")["metadata"]["uid"]
+        # Earlier cases leave orphan directories (the PV of "shared" goes a few seconds after its PVC):
+        # count them once they are all counted, then compare.
+        k.wait_for("the PV of 'shared' is gone", lambda: not any(
+            (p["spec"].get("claimRef") or {}).get("name") == "shared" for p in k.get("pv")["items"]), timeout=60)
+        time.sleep(12)  # two agent intervals
+        orphans_before = metric(metrics_of(k, node), "xfsprovisioner_orphan_dirs")
         k.kc("patch", "pv", old, "--type=merge", "-p", '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}')
         k.kc("delete", "pv", old, "--wait=false")
         k.kc("patch", "pv", old, "--type=merge", "-p", '{"metadata":{"finalizers":null}}')
@@ -560,6 +566,13 @@ def pinned_scenarios(k, nodes, rep, state):
         assert acks == [f"ack.{GROUP}/{other}"], acks
         left = k.kc("-n", NS, "exec", f"agent-{other}", "--", "ls", BASE).stdout.split()
         assert any(x.startswith("xfsp-e2e_pin_") for x in left), f"no directory on {other}: {left}"
+        # The old node keeps its directory as a rollback copy: counted as kept, not as an orphan.
+        k.wait_for("the old node counts a kept volume",
+                   lambda: metric(metrics_of(k, node), "xfsprovisioner_kept_volumes") == 1.0, timeout=40, every=3)
+        now_orphans = metric(metrics_of(k, node), "xfsprovisioner_orphan_dirs")
+        assert now_orphans == orphans_before, f"the old directory is counted as an orphan ({orphans_before} before, {now_orphans} now)"
+        left = k.kc("-n", NS, "exec", f"agent-{node}", "--", "ls", BASE).stdout.split()
+        assert any(x.startswith("xfsp-e2e_pin_") for x in left), f"the old directory is gone from {node}: {left}"
         k.apply(app_pod("pin-4", "pin", ["sh", "-c", "ls /d; df -k /d | tail -1; dd if=/dev/zero of=/d/f bs=1M count=20 2>&1; sleep 600"]))
         k.wait_for("pin-4 running", lambda: running("pin-4"), timeout=150)
         assert k.get("-n", NS, "pod", "pin-4")["spec"]["nodeName"] == other, "the pod is not on the target node"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- The agent keeps a directory as a rollback copy, and does not remove it as an orphan, while a PV of the add-on has `xfsprovisioner.example/moved-from=<this node>:<directory>:<old PV UID>` (the guard that the volume move of SPEC 5.5 needs; the move itself is not built). New metrics `xfsprovisioner_kept_volumes` and `xfsprovisioner_kept_volume_age_seconds`.
+
 ## 0.2.0 - 2026-12-14
 
 ### Changed

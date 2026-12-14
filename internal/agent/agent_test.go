@@ -437,3 +437,132 @@ func TestPinnedElsewhereMakesNoDirectoryAndNoAck(t *testing.T) {
 		t.Errorf("ack %q from a node that is not the pin", got)
 	}
 }
+
+// A volume that was moved away leaves its directory on the source node. While a
+// PV says "moved-from=<this node>:<dir>:<old UID>", it is a rollback copy, not an
+// orphan (SPEC 5.5, step 6).
+func movedPV(name, from, dir, oldUID string) *corev1.PersistentVolume {
+	pv := pvOf(name, name, "1048576")
+	pv.Annotations[api.AnnNode] = "n2"
+	pv.Annotations[api.AnnMovedFrom] = from + ":" + dir + ":" + oldUID
+	return pv
+}
+
+func TestRollbackCopyIsNotAnOrphanWhileAPVNamesIt(t *testing.T) {
+	pv := movedPV("moved", "n1", "app_pvc-moved_olduid", "olduid") // pinned to n2, comes from n1 (this agent)
+	a, fv, _, _ := setup(pv)
+	ck := &clock{t: time.Unix(1_000_000, 0)}
+	a.Now = ck.now
+	a.Params.OrphanTTL = 10 * time.Minute
+	fv.dirs["app_pvc-moved_olduid.moved"], fv.owner["app_pvc-moved_olduid.moved"] = 1, "olduid"
+	ctx := context.Background()
+	list := []*corev1.PersistentVolume{pv}
+
+	res := a.SyncAll(ctx, list)
+	if res.Stats.Orphans != 0 || res.Stats.Kept != 1 {
+		t.Fatalf("first sight: orphans %d, kept %d", res.Stats.Orphans, res.Stats.Kept)
+	}
+	ck.t = ck.t.Add(48 * time.Hour)
+	res = a.SyncAll(ctx, list)
+	if len(fv.removed) != 0 || res.Removed != 0 {
+		t.Fatalf("a kept rollback copy was removed: %v", fv.removed)
+	}
+	if res.Stats.Kept != 1 || res.Stats.OldestKept != 48*time.Hour {
+		t.Fatalf("kept %d, oldest %v", res.Stats.Kept, res.Stats.OldestKept)
+	}
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors: %v", res.Errors)
+	}
+}
+
+func TestRollbackCopyBecomesAnOrphanWhenTheAnnotationGoes(t *testing.T) {
+	pv := movedPV("moved", "n1", "d", "olduid")
+	a, fv, cs, _ := setup(pv)
+	ck := &clock{t: time.Unix(1_000_000, 0)}
+	a.Now = ck.now
+	a.Params.OrphanTTL = 10 * time.Minute
+	fv.dirs["d.moved"], fv.owner["d.moved"] = 1, "olduid"
+	ctx := context.Background()
+	a.SyncAll(ctx, []*corev1.PersistentVolume{pv})
+	ck.t = ck.t.Add(24 * time.Hour)
+
+	after := pv.DeepCopy()
+	delete(after.Annotations, api.AnnMovedFrom) // the provisioner took it off (confirm or rollbackTTL)
+	if _, err := cs.CoreV1().PersistentVolumes().Update(ctx, after, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	res := a.SyncAll(ctx, []*corev1.PersistentVolume{after})
+	if len(fv.removed) != 0 || res.Stats.Orphans != 1 || res.Stats.Kept != 0 {
+		t.Fatalf("the clock of orphanTTL must start now: removed %v, orphans %d, kept %d", fv.removed, res.Stats.Orphans, res.Stats.Kept)
+	}
+	ck.t = ck.t.Add(11 * time.Minute)
+	res = a.SyncAll(ctx, []*corev1.PersistentVolume{after})
+	if len(fv.removed) != 1 || res.Removed != 1 {
+		t.Fatalf("after orphanTTL: removed %v", fv.removed)
+	}
+}
+
+func TestMovedFromOfAnotherNodeKeepsNothing(t *testing.T) {
+	pv := movedPV("moved", "n3", "d", "olduid") // the source was n3, not this node
+	a, fv, _, _ := setup(pv)
+	ck := &clock{t: time.Unix(1_000_000, 0)}
+	a.Now = ck.now
+	a.Params.OrphanTTL = 10 * time.Minute
+	fv.dirs["d"], fv.owner["d"] = 1, "olduid"
+	ctx := context.Background()
+	list := []*corev1.PersistentVolume{pv}
+	a.SyncAll(ctx, list)
+	ck.t = ck.t.Add(11 * time.Minute)
+	res := a.SyncAll(ctx, list)
+	if len(fv.removed) != 1 || res.Stats.Kept != 0 {
+		t.Fatalf("the directory is an orphan here: removed %v, kept %d", fv.removed, res.Stats.Kept)
+	}
+}
+
+func TestBadMovedFromKeepsNothingAndOtherUIDsAreNotKept(t *testing.T) {
+	good := movedPV("a", "n1", "d", "olduid")
+	bad := movedPV("b", "n1", "d", "x")
+	bad.Annotations[api.AnnMovedFrom] = "n1:d" // two parts
+	notOurs := movedPV("c", "n1", "d", "thirduid")
+	delete(notOurs.Annotations, api.AnnProvisionedBy) // not a PV of this add-on
+	a, fv, _, _ := setup(good, bad, notOurs)
+	ck := &clock{t: time.Unix(1_000_000, 0)}
+	a.Now = ck.now
+	a.Params.OrphanTTL = 10 * time.Minute
+	fv.dirs["kept"], fv.owner["kept"] = 1, "olduid"
+	fv.dirs["x"], fv.owner["x"] = 1, "x"
+	fv.dirs["thirdold"], fv.owner["thirdold"] = 1, "thirduid"
+	ctx := context.Background()
+	list := []*corev1.PersistentVolume{good, bad, notOurs}
+	a.SyncAll(ctx, list)
+	ck.t = ck.t.Add(11 * time.Minute)
+	res := a.SyncAll(ctx, list)
+	if _, ok := fv.dirs["kept"]; !ok || res.Stats.Kept != 1 {
+		t.Fatalf("the named directory must stay (kept %d)", res.Stats.Kept)
+	}
+	if _, ok := fv.dirs["x"]; ok {
+		t.Error("a bad annotation kept a directory")
+	}
+	if _, ok := fv.dirs["thirdold"]; ok {
+		t.Error("a PV that is not of this add-on kept a directory")
+	}
+}
+
+func TestStaleCacheCannotRemoveAKeptDirectory(t *testing.T) {
+	pv := movedPV("moved", "n1", "d", "olduid")
+	a, fv, _, _ := setup(pv) // the API server has the PV, the cache list does not
+	ck := &clock{t: time.Unix(1_000_000, 0)}
+	a.Now = ck.now
+	a.Params.OrphanTTL = 10 * time.Minute
+	fv.dirs["d.moved"], fv.owner["d.moved"] = 1, "olduid"
+	ctx := context.Background()
+	a.SyncAll(ctx, nil)
+	ck.t = ck.t.Add(time.Hour)
+	res := a.SyncAll(ctx, nil)
+	if len(fv.removed) != 0 {
+		t.Fatalf("removed %v against the API server", fv.removed)
+	}
+	if len(res.Errors) == 0 {
+		t.Error("the refusal must be reported")
+	}
+}

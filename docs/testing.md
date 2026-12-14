@@ -58,6 +58,18 @@ of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.
 10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
 an upgrade with volumes of 0.1.0 in use.
 
+## What was run for the rollback-copy guard (2026-12-14)
+
+Unit tests (`tools/unit_test.py`: 87 tests, 0 failed, 14 skipped as above) cover: a directory
+named by `moved-from` of a PV for this node is kept for any time and counted as kept, not as an
+orphan; it becomes an orphan only after the annotation goes, and then waits a whole `orphanTTL`;
+`moved-from` of another node, a value that is not three parts and a PV that is not of the add-on
+keep nothing; a cache that is behind cannot remove it (the API server is asked). The cluster case
+that makes a PV again on another node (`--only-pinned`, 10 of 10, the binaries of the branch)
+also checks that the old node counts one kept volume, its orphan count does not grow and the
+directory stays. Not run: waiting for `orphanTTL` on the cluster (the minimum is 10 minutes), and a
+move that makes `moved-from` itself (not built).
+
 ## What was run for Go 1.27.5 (2026-12-13)
 
 `go.mod` and both Dockerfiles moved from Go 1.26.12 to 1.27.5 (it contains the fix of

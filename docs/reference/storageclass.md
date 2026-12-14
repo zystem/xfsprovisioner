@@ -26,6 +26,7 @@ error, not ignored.
 |---|---|---|
 | `xfsprovisioner.example/size` | PVC | The limit. Default: `requests.storage`. |
 | `volume.kubernetes.io/selected-node` | PVC | Set by the scheduler for a `WaitForFirstConsumer` class: the node the first pod is put on. The provisioner removes it when that node is gone or not ready, so that the scheduler chooses again. |
+| `xfsprovisioner.example/moved-from` | PV | `<node>:<directory>:<old PV UID>`. Written by a move of a volume to another node (SPEC 5.5, **not built**: today only a hand-made PV has it). The agent of `<node>` does not take the directory with that UID for an orphan while a PV of the add-on has this annotation; it counts it in `xfsprovisioner_kept_volumes`. Remove the annotation to let the normal `orphanTTL` rule remove the directory. A value that is not three non-empty parts keeps nothing. |
 | `xfsprovisioner.example/node` | PV | The node a pinned volume belongs to. Only that agent makes the directory and writes the ack. A PV without it floats. |
 | `xfsprovisioner.example/ready` | Node | `true` when the node can give out volumes. Set by the agent. |
 | `ack.xfsprovisioner.example/<node>` | PV | The limit in bytes that the agent of that node applied. Long node names are shortened with a hash. |
