@@ -73,4 +73,11 @@ preflight says `base_missing`.
 in the kernel). `helm uninstall` leaves the directories and PVs; remove the PVCs first
 if you want the directories gone after `orphanTTL`.
 
-Not run: an upgrade between two versions (there is only one).
+From 0.1.0 to 0.2.0 delete the class first, because `volumeBindingMode` cannot be changed:
+`kubectl delete storageclass node-scratch`, then `helm upgrade` (it makes the class again, now
+pinned, and the new class `node-scratch-any`). PVs and PVCs made by 0.1.0 stay and keep working as
+floating volumes ([../CHANGELOG.md](../CHANGELOG.md)).
+
+Run (2026-12-14, Kubernetes 1.37.1, three workers): this upgrade of the released chart with
+`helmfile`, on a cluster that had 0.1.0 and no volumes in use. Not run: an upgrade with PVs and
+pods of 0.1.0 in use.
