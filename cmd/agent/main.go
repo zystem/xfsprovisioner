@@ -8,8 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -58,6 +60,10 @@ func main() {
 		devDir    = flag.String("dev-dir", "/run/xfsprovisioner", "where a block device node is made when /dev has none")
 		kubecfg   = flag.String("kubeconfig", "", "path of a kubeconfig; empty means in-cluster")
 		metrics   = flag.String("metrics-addr", ":9090", "address of /metrics, /healthz and /readyz; empty turns the server off")
+		doorAddr  = flag.String("door-addr", "", "address of the door for moving a volume here, such as :8443; empty means no door (a move to this node is then not possible)")
+		doorSA    = flag.String("door-service-account", "", "namespace/name of the ServiceAccount of the agents: only a pod with it may open the door")
+		rsyncPath = flag.String("rsync", "/usr/bin/rsync", "the rsync binary that the door runs")
+		doorTemp  = flag.String("door-temp-dir", "/run/xfsprovisioner/door", "where the door puts the configuration of a session")
 		once      = flag.Bool("once", false, "run one preflight on --base-path, print the result and exit (0 only when ready)")
 	)
 	flag.Parse()
@@ -161,10 +167,17 @@ func main() {
 
 	set := nodelabel.Setter{Client: cs, Node: *node, Key: *label}
 	pf := preflight.Config{Base: params.BasePath, ExpectedMountpoint: *mountpt, MinFreePercent: *minFree, DevDir: *devDir}
-	var fsSize uint64
-	ag := &agent.Agent{Node: *node, ClassName: names[0], AlsoClasses: names[1:], Params: params, Client: cs, Events: rec, FSSize: func() uint64 { return fsSize }, Log: log,
+	var fsSize, fsFree uint64
+	ag := &agent.Agent{Node: *node, ClassName: names[0], AlsoClasses: names[1:], Params: params, Client: cs, Events: rec, FSSize: func() uint64 { return fsSize }, FSFree: func() uint64 { return fsFree }, DoorSA: *doorSA, Log: log,
 		PodsUsing: func() (map[string]bool, error) { return podsUsing(podInf.Lister()) }}
 	synced := false // the first full pass finished without an error
+
+	if *doorAddr != "" {
+		if err := startDoor(ctx, log, cs, *node, *doorAddr, *rsyncPath, *doorTemp, ag); err != nil {
+			log.Error("door", "error", err)
+			os.Exit(1)
+		}
+	}
 
 	tick := time.NewTicker(*interval)
 	defer tick.Stop()
@@ -177,7 +190,7 @@ func main() {
 		if time.Since(checkedAt) >= *interval/2 {
 			r = preflight.Check(pf)
 			checkedAt = time.Now()
-			fsSize = r.Size
+			fsSize, fsFree = r.Size, r.Free
 			if r.Reason != preflight.OK {
 				log.Warn("preflight failed", "reason", r.Reason, "error", r.Err)
 				met.CountPreflight(r.Reason)
@@ -266,4 +279,42 @@ func podsUsing(l corelisters.PodLister) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// startDoor opens the door of this node: the TLS listener that lets the agent of another node write
+// into the incoming directory of a volume that moves here (SPEC 6.9). Its certificate is made now and
+// its fingerprint is published on the Node, so a restart changes both together.
+func startDoor(ctx context.Context, log *slog.Logger, cs kubernetes.Interface, node, addr, rsync, temp string, ag *agent.Agent) error {
+	if err := os.MkdirAll(temp, 0o700); err != nil {
+		return err
+	}
+	cert, pin, err := door.NewCertificate(time.Now(), 365*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	ln, err := door.Listen(addr, cert)
+	if err != nil {
+		return err
+	}
+	_, p, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil {
+		return err
+	}
+	if err := door.Publish(ctx, cs, node, pin, port); err != nil {
+		ln.Close()
+		return err
+	}
+	srv := &door.Server{Reviewer: door.KubeReviewer{Client: cs, Audience: door.Audience}, Authorize: ag.AuthorizeMove,
+		RsyncPath: rsync, TempDir: temp, Log: log}
+	go func() {
+		if err := srv.Serve(ctx, ln); err != nil {
+			log.Error("door stopped", "error", err)
+		}
+	}()
+	log.Info("door open", "addr", ln.Addr().String(), "fingerprint", pin)
+	return nil
 }

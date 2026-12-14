@@ -27,6 +27,8 @@ line here. "Required" means the chart refuses to render without it.
 | `agent.tolerations` | `Exists` | The agent runs on every node, tainted ones too. |
 | `agent.priorityClassName` | `system-node-critical` | |
 | `agent.podAnnotations` | `{}` | |
+| `agent.door.enabled` | `false` | Open the door for moving a volume to this node (`--door-addr`, a `hostPort`, and the right `tokenreviews` / `create` for the agents). Experimental: only the receiving side is built, so a move cannot finish by itself. |
+| `agent.door.port` | `8443` | The port of the door, on the node (`hostPort`). Any pod that can reach the node can connect; a connection must carry a token of the agents' ServiceAccount and pass the checks of [the move](../use.md#move-a-volume-to-another-node-experimental). |
 | `provisioner.replicas` | `2` | One leader works, the others wait. |
 | `provisioner.workers` | `4` | `--workers`. |
 | `provisioner.enableMove` | `false` | `--enable-move`: drive the move of a volume to another node. Experimental. |

@@ -35,11 +35,18 @@ spec:
             - --interval={{ .Values.agent.interval }}
             - --min-free-percent={{ .Values.agent.minFreePercent }}
             - --metrics-addr=:{{ .Values.metrics.port }}
+            {{- if .Values.agent.door.enabled }}
+            - --door-addr=:{{ .Values.agent.door.port }}
+            - --door-service-account={{ .Release.Namespace }}/{{ include "xfsp.name" . }}-agent
+            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
           ports:
             - {name: metrics, containerPort: {{ .Values.metrics.port }}}
+            {{- if .Values.agent.door.enabled }}
+            - {name: door, containerPort: {{ .Values.agent.door.port }}, hostPort: {{ .Values.agent.door.port }}}
+            {{- end }}
           livenessProbe:
             httpGet: {path: /healthz, port: metrics}
           readinessProbe:

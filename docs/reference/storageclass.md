@@ -35,6 +35,8 @@ error, not ignored.
 | `xfsprovisioner.example/move-state` | PVC (and PV) | `copying`, `ready-to-stop`, `final-copy`, `switching`, `done` or `failed: <reason>`. Written by the provisioner. A failed move stays failed until `move-to` is removed. |
 | `xfsprovisioner.example/move-confirm` | PVC | Set by the caller after `done`: drops the rollback copy at once. The provisioner removes it. |
 | `xfsprovisioner.example/move-journal` | PVC | The new PV as JSON, written before the old PV is replaced; removed at `done`. |
+| `xfsprovisioner.example/move-incoming` | PV | Written by the agent of the target node: the incoming directory (marker `incoming:<old PV UID>`, with the limit of the volume) exists and the door lets the source in. A directory with that marker is not an orphan while the move runs; after a cancel it waits for `orphanTTL`. |
+| `xfsprovisioner.example/door-fingerprint`, `door-port` | Node | The SHA-256 fingerprint (hex) of the certificate of the door of that node and its port; the address is the internal IP. Written by the agent started with `--door-addr`. |
 | `xfsprovisioner.example/move-target` | PV | The accepted target node of a running move. Written by the provisioner for the agents. |
 | `xfsprovisioner.example/moved-at` | PV | When the PV was replaced by a move (RFC 3339); `rollbackTTL` counts from it. |
 | `xfsprovisioner.example/move-passes-done`, `move-source-idle`, `move-final-done`, `move-error` | PV | Signals that the agents write during a move: finished passes, the time since no pod uses the volume, the last pass is finished, a reason to fail. The provisioner reads them and clears them when a move starts or stops. The agents do not write them yet. |

@@ -26,6 +26,8 @@ GROUP = "xfsprovisioner.example"
 BASE = "/var/mnt/logs/e2e"
 MOUNT = "/var/mnt/logs"
 MIB = 1 << 20
+DOOR_PORT = 18443
+AUDIENCE = "xfsprovisioner-move"
 
 
 def run(cmd, **kw):
@@ -71,9 +73,20 @@ def build(outdir):
                 cwd=ROOT, env=env, capture_output=True)
         if r.returncode != 0:
             sys.exit(f"build of {name} failed:\n{r.stderr}")
+    # The static rsync that the door runs is the one of the agent image.
+    r = run(["docker", "build", "-q", "-f", "Dockerfile.agent", "-t", "xfsp-e2e-agent", "."], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        sys.exit(f"build of the agent image failed:\n{r.stderr}")
+    cid = run(["docker", "create", "xfsp-e2e-agent"], capture_output=True).stdout.strip()
+    try:
+        r = run(["docker", "cp", f"{cid}:/usr/bin/rsync", str(outdir / "rsync")], capture_output=True)
+        if r.returncode != 0:
+            sys.exit(f"docker cp of rsync failed:\n{r.stderr}")
+    finally:
+        run(["docker", "rm", cid], capture_output=True)
 
 
-def pod(name, node=None, privileged=False, host_mount=False, command=None, extra=None):
+def pod(name, node=None, privileged=False, host_mount=False, command=None, extra=None, door=False):
     spec = {"restartPolicy": "Never", "serviceAccountName": "xfsp",
             "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "3600"]}]}
     if node:
@@ -84,6 +97,13 @@ def pod(name, node=None, privileged=False, host_mount=False, command=None, extra
     if host_mount:
         c["volumeMounts"] = [{"name": "h", "mountPath": MOUNT, "mountPropagation": "HostToContainer"}]
         spec["volumes"] = [{"name": "h", "hostPath": {"path": MOUNT, "type": "Directory"}}]
+    if door:
+        # The door of the agent: a host port, and a token of the pod's ServiceAccount for the
+        # rsync that the test runs in the place of the agent of the source node.
+        c["ports"] = [{"containerPort": DOOR_PORT, "hostPort": DOOR_PORT, "name": "door"}]
+        c["volumeMounts"] = c.get("volumeMounts", []) + [{"name": "t", "mountPath": "/t"}]
+        spec["volumes"] = spec.get("volumes", []) + [{"name": "t", "projected": {"sources": [
+            {"serviceAccountToken": {"path": "token", "audience": AUDIENCE, "expirationSeconds": 7200}}]}}]
     if extra:
         extra(spec)
     return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NS}, "spec": spec}
@@ -146,6 +166,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
+        state["tmp"] = tmp
         build(tmp)
         try:
             setup(k, nodes, tmp, procs, rep)
@@ -171,6 +192,7 @@ def setup(k, nodes, tmp, procs, rep):
              {"apiGroups": [""], "resources": ["events"], "verbs": ["create", "patch"]},
              {"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"], "verbs": ["get", "list", "watch"]},
              {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"], "verbs": ["get", "list", "watch", "create", "update"]},
+             {"apiGroups": ["authentication.k8s.io"], "resources": ["tokenreviews"], "verbs": ["create"]},
          ]},
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": {"name": NS},
          "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": NS},
@@ -183,7 +205,7 @@ def setup(k, nodes, tmp, procs, rep):
          "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
     )
     for n in nodes:
-        k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True))
+        k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True, door=True))
     k.apply(pod("provisioner", node=nodes[0]))
     for n in nodes:
         k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/agent-{n}", "--timeout=120s")
@@ -191,14 +213,16 @@ def setup(k, nodes, tmp, procs, rep):
     for n in nodes:
         k.kc("-n", NS, "exec", f"agent-{n}", "--", "mkdir", "-p", BASE)
         k.kc("-n", NS, "cp", "--", str(tmp / "agent"), f"agent-{n}:/tmp/agent")
-        k.kc("-n", NS, "exec", f"agent-{n}", "--", "chmod", "+x", "/tmp/agent")
+        k.kc("-n", NS, "cp", "--", str(tmp / "rsync"), f"agent-{n}:/tmp/rsync")
+        k.kc("-n", NS, "exec", f"agent-{n}", "--", "chmod", "+x", "/tmp/agent", "/tmp/rsync")
     k.kc("-n", NS, "cp", "--", str(tmp / "provisioner"), "provisioner:/tmp/provisioner")
     k.kc("-n", NS, "exec", "provisioner", "--", "chmod", "+x", "/tmp/provisioner")
     for n in nodes:
         procs.append(subprocess.Popen(
             ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
              "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
-             "--min-free-percent=1"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
+             "--min-free-percent=1", f"--door-addr=:{DOOR_PORT}", f"--door-service-account={NS}/xfsp",
+             "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
     procs.append(subprocess.Popen(
         ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
          "/tmp/provisioner", "--lease-name=xfsp-e2e", "--enable-move"], stdout=subprocess.DEVNULL,
@@ -617,7 +641,7 @@ def move_scenarios(k, nodes, rep, state):
 
     def prepare():
         k.apply(pvc)
-        k.apply(app_pod("mv-1", "mv", ["sh", "-c", "echo data > /d/f; sleep 600"]))
+        k.apply(app_pod("mv-1", "mv", ["sh", "-c", "echo data > /d/f; ln /d/f /d/hard; head -c 3000000 /dev/urandom > /d/big; sleep 600"]))
         k.wait_for("mv-1 running", lambda: k.get("-n", NS, "pod", "mv-1")["status"].get("phase") == "Running", timeout=150)
         mv["node"] = k.get("-n", NS, "pod", "mv-1")["spec"]["nodeName"]
         mv["other"] = [n for n in nodes if n != mv["node"]][0]
@@ -656,14 +680,40 @@ def move_scenarios(k, nodes, rep, state):
     def kept(node):
         return metric(metrics_of(k, node), "xfsprovisioner_kept_volumes")
 
+    def push(*extra):
+        """The rsync of the source agent, which the test runs in its place: through the door of the target node."""
+        path = k.get("pv", mv["pv"])["spec"]["local"]["path"]
+        node = k.get("node", mv["other"])
+        ip = [a["address"] for a in node["status"]["addresses"] if a["type"] == "InternalIP"][0]
+        pin = node["metadata"]["annotations"][f"{GROUP}/door-fingerprint"]
+        try:
+            return k.kc("-n", NS, "exec", f"agent-{mv['node']}", "--", "env", f"XFSP_DOOR_ADDR={ip}:{DOOR_PORT}",
+                        f"XFSP_DOOR_PIN={pin}", "XFSP_DOOR_TOKEN_FILE=/t/token", f"XFSP_DOOR_VOLUME={mv['pv']}",
+                        "/tmp/rsync", "-aHAX", "--numeric-ids", "--delete", "--stats", *extra, "-e", "/tmp/agent rsh",
+                        f"{path}/", "node::move/")
+        except RuntimeError as e:
+            log = (state["tmp"] / f"agent-{mv['other']}.log").read_text().splitlines()[-8:]
+            raise RuntimeError(f"{e}\nthe log of the agent of {mv['other']}:\n" + "\n".join(log)) from None
+
     def switched():
         mv["kept_before"] = kept(mv["node"])  # earlier cases leave kept volumes too
         ann("pvc", "mv", move_to=mv["other"])
         state_is("copying")
+        # The agent of the target node makes the incoming directory and says so.
+        k.wait_for("the incoming directory is ready", lambda: pv_ann("move-incoming") == mv["other"], timeout=40)
+        left = k.kc("-n", NS, "exec", f"agent-{mv['other']}", "--", "ls", BASE).stdout.split()
+        assert any(x.startswith("xfsp-e2e_mv_") for x in left), f"no incoming directory on {mv['other']}: {left}"
+        node = k.get("node", mv["other"])
+        assert len(node["metadata"]["annotations"][f"{GROUP}/door-fingerprint"]) == 64, node["metadata"]["annotations"]
+        # The source agent is played by the test: two passes through the door while the pod is gone.
+        out = push().stdout
+        assert "Total transferred file size: 0 bytes" not in out, out
         ann("pv", mv["pv"], move_passes_done=2)
         state_is("ready-to-stop")
         ann("pv", mv["pv"], move_source_idle="2026-12-14T00:00:00Z")
         state_is("final-copy")
+        out = push("--checksum").stdout
+        assert "Total transferred file size: 0 bytes" in out, "the last pass found something to send:\n" + out
         ann("pv", mv["pv"], move_final_done="true")
         state_is("done", 60)
         assert pvc_ann("move-to") is None and pvc_ann("move-journal") is None, "move-to or the journal is left on the PVC"
@@ -674,17 +724,19 @@ def move_scenarios(k, nodes, rep, state):
         assert a[f"{GROUP}/moved-from"].startswith(f"{mv['node']}:") and a[f"{GROUP}/moved-from"].endswith(":" + mv["olduid"]), a
         assert pv["spec"]["persistentVolumeReclaimPolicy"] == "Delete", pv["spec"]["persistentVolumeReclaimPolicy"]
         k.wait_for("PVC Bound again", lambda: k.get("-n", NS, "pvc", "mv")["status"].get("phase") == "Bound", timeout=30)
-        # The agent of the target node accepts the new PV: it makes the directory and acks.
+        # The agent of the target node adopts the incoming directory for the new PV and acks it.
         k.wait_for("ack of the target node", lambda: f"ack.{GROUP}/{mv['other']}" in k.get("pv", mv["pv"])["metadata"]["annotations"], timeout=60)
         # The agent of the source node keeps its old directory as a rollback copy.
         k.wait_for("the old node counts a kept volume", lambda: kept(mv["node"]) == mv["kept_before"] + 1, timeout=40, every=3)
-        k.apply(app_pod("mv-2", "mv", ["sh", "-c", "ls /d; sleep 600"]))
+        k.apply(app_pod("mv-2", "mv", ["sh", "-c", "cat /d/f; stat -c %i /d/f /d/hard; wc -c < /d/big; sleep 600"]))
         k.wait_for("mv-2 running", lambda: k.get("-n", NS, "pod", "mv-2")["status"].get("phase") == "Running", timeout=150)
         assert k.get("-n", NS, "pod", "mv-2")["spec"]["nodeName"] == mv["other"], "the pod is not on the target node"
-        out = k.kc("-n", NS, "logs", "mv-2").stdout.split()
-        assert "f" not in out, f"the file came along without a copy: {out}"  # the agents do not copy yet
+        got = k.wait_for("mv-2 output", lambda: k.kc("-n", NS, "logs", "mv-2").stdout.split())
+        assert got[0] == "data", f"the file did not come along: {got}"
+        assert got[1] == got[2], f"the hard link was lost: {got}"
+        assert got[3] == "3000000", f"the big file is not whole: {got}"
         k.kc("-n", NS, "delete", "pod", "mv-2", "--wait=true", "--timeout=90s")
-    rep.case("move: a full move (agents played by the test) replaces the PV on the target node; the data does not travel yet", switched)
+    rep.case("move: a full move through the door (the source agent played by the test) replaces the PV and the data arrives", switched)
 
     def confirmed():
         assert pv_ann("moved-from") is not None

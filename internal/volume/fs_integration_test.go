@@ -503,3 +503,64 @@ func TestPruneOlderRemovesOnlyOldFiles(t *testing.T) {
 		t.Errorf("the volume directory itself must stay: %v", err)
 	}
 }
+
+// The incoming directory of a move has its own marker and limit; when the new PV exists the
+// directory is adopted: the marker changes, the data and the limit stay.
+func TestIncomingDirectoryIsAdoptedByTheNewPV(t *testing.T) {
+	e := setup(t)
+	name := "ns_mv_aaaaaaaa"
+	inc := volume.IncomingMarker("uid-old")
+	if _, err := e.st.Ensure(spec(name, inc, 4*mib)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write(filepath.Join(e.base, name, "data"), 1*mib); err != nil {
+		t.Fatal(err)
+	}
+	// Another PV may not take it without saying where it comes from.
+	if _, err := e.st.Ensure(spec(name, "uid-new", 4*mib)); err == nil {
+		t.Fatal("a PV took an incoming directory without AdoptFrom")
+	}
+	sp := spec(name, "uid-new", 4*mib)
+	sp.AdoptFrom = inc
+	r, err := e.st.Ensure(sp)
+	if err != nil || r.Created || r.LimitChanged {
+		t.Fatalf("adopt: %+v %v", r, err)
+	}
+	infos, err := e.st.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *volume.Info
+	for i := range infos {
+		if infos[i].Name == name {
+			got = &infos[i]
+		}
+	}
+	if got == nil || got.PVUID != "uid-new" {
+		t.Fatalf("marker after adopt: %+v", got)
+	}
+	if st, err := os.Stat(filepath.Join(e.base, name, "data")); err != nil || st.Size() != 1*mib {
+		t.Fatalf("the data did not stay: %v", err)
+	}
+	// A directory of yet another PV is never adopted, whatever AdoptFrom says.
+	other := spec("ns_other_bbbbbbbb", "uid-other", 4*mib)
+	if _, err := e.st.Ensure(other); err != nil {
+		t.Fatal(err)
+	}
+	other.PVUID, other.AdoptFrom = "uid-x", inc
+	if _, err := e.st.Ensure(other); err == nil {
+		t.Fatal("a directory of another PV was adopted")
+	}
+}
+
+func TestIncomingMarker(t *testing.T) {
+	m := volume.IncomingMarker("abc")
+	if uid, ok := volume.IncomingUID(m); !ok || uid != "abc" {
+		t.Fatalf("%q %v", uid, ok)
+	}
+	for _, bad := range []string{"", "abc", "incoming:", "Incoming:abc"} {
+		if _, ok := volume.IncomingUID(bad); ok {
+			t.Errorf("%q is not an incoming marker", bad)
+		}
+	}
+}

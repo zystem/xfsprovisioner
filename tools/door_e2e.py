@@ -88,7 +88,7 @@ def listing(k, pod_name, path):
 
 def push(k, door, target_ip, *extra, timeout=120, check=True):
     return k.kc("-n", NS, "exec", "source", "--", "env", f"XFSP_DOOR_ADDR={target_ip}:{door.port}",
-                f"XFSP_DOOR_PIN={door.pin}", "XFSP_DOOR_TOKEN_FILE=/t/token",
+                f"XFSP_DOOR_PIN={door.pin}", "XFSP_DOOR_TOKEN_FILE=/t/token", "XFSP_DOOR_VOLUME=pvc-door-e2e",
                 "/tmp/rsync", "-aHAX", "--numeric-ids", "--delete", "--stats", "-e", "/tmp/agent rsh", *extra,
                 f"{SRC}/", "node::move/", check=check)
 
@@ -166,7 +166,7 @@ def scenarios(k, nodes, tmp, rep):
     def killed_sender_frees_the_module():
         k.kc("-n", NS, "exec", "source", "--", "sh", "-c", f"head -c 100000000 /dev/urandom > {SRC}/big")
         k.kc("-n", NS, "exec", "source", "--", "timeout", "-s", "KILL", "3", "env", f"XFSP_DOOR_ADDR={state['ip']}:8443",
-             f"XFSP_DOOR_PIN={state['door'].pin}", "XFSP_DOOR_TOKEN_FILE=/t/token", "/tmp/rsync", "-aHAX",
+             f"XFSP_DOOR_PIN={state['door'].pin}", "XFSP_DOOR_TOKEN_FILE=/t/token", "XFSP_DOOR_VOLUME=pvc-door-e2e", "/tmp/rsync", "-aHAX",
              "--numeric-ids", "--bwlimit=5000", "-e", "/tmp/agent rsh", f"{SRC}/", "node::move/", check=False)
         t0 = time.time()
         k.wait_for("the next session", lambda: push(k, state["door"], state["ip"], check=False).returncode == 0, timeout=40, every=2)

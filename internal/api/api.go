@@ -55,10 +55,17 @@ const (
 	// AnnMoveSourceIdle (the time since when no pod of the node uses the PVC; the
 	// directory is renamed after it) and AnnMoveFinalDone (the last pass is finished);
 	// either agent writes AnnMoveError (a reason) when it cannot go on.
-	AnnMovePassesDone = Group + "/move-passes-done"
-	AnnMoveSourceIdle = Group + "/move-source-idle"
-	AnnMoveFinalDone  = Group + "/move-final-done"
-	AnnMoveError      = Group + "/move-error"
+	// AnnMoveIncoming is written by the agent of the target node when the incoming directory
+	// and the door are ready: its value is the name of that node.
+	AnnMoveIncoming = Group + "/move-incoming"
+	// The door of the agent of a node (SPEC 6.9), on the Node: the SHA-256 fingerprint of its
+	// TLS certificate (hex) and the port; the address is the internal IP of the node.
+	AnnDoorFingerprint = Group + "/door-fingerprint"
+	AnnDoorPort        = Group + "/door-port"
+	AnnMovePassesDone  = Group + "/move-passes-done"
+	AnnMoveSourceIdle  = Group + "/move-source-idle"
+	AnnMoveFinalDone   = Group + "/move-final-done"
+	AnnMoveError       = Group + "/move-error"
 
 	// AnnSelectedNode is the standard PVC annotation that the scheduler sets
 	// for a class with volumeBindingMode WaitForFirstConsumer.

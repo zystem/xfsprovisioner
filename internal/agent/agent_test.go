@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -60,6 +61,9 @@ func (f *fakeVolumes) EnsureWith(infos []volume.Info, sp volume.Spec) (volume.Re
 		return volume.Result{}, infos, errors.New("disk on fire")
 	}
 	_, existed := f.dirs[sp.Name]
+	if cur := f.owner[sp.Name]; existed && cur != sp.PVUID && (sp.AdoptFrom == "" || cur != sp.AdoptFrom) {
+		return volume.Result{}, infos, fmt.Errorf("directory %s belongs to PV %q, not %q", sp.Name, cur, sp.PVUID)
+	}
 	changed := f.dirs[sp.Name] != sp.Size
 	f.dirs[sp.Name] = sp.Size
 	f.owner[sp.Name] = sp.PVUID

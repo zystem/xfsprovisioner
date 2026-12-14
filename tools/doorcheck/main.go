@@ -46,9 +46,9 @@ func main() {
 		Reviewer:  door.KubeReviewer{Client: cs, Audience: *audience},
 		RsyncPath: *rsync, TempDir: *temp,
 		Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		Authorize: func(_ context.Context, id door.Identity) (door.Session, error) {
-			if id.Node != *node {
-				return door.Session{}, errors.New("the sender is on node " + id.Node + ", not " + *node)
+		Authorize: func(_ context.Context, req door.Request) (door.Session, error) {
+			if req.Node != *node {
+				return door.Session{}, errors.New("the sender is on node " + req.Node + ", not " + *node)
 			}
 			return door.Session{Path: *incoming}, nil
 		},

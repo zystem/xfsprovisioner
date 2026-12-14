@@ -58,6 +58,41 @@ of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.
 10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
 an upgrade with volumes of 0.1.0 in use.
 
+## What was run for the agent of the target node (2026-12-14)
+
+Unit tests (`internal/agent/move_test.go`): the incoming directory is made (marker `incoming:<old UID>`,
+the limit of the volume, no ack) for the states `copying`, `ready-to-stop` and `final-copy` and for no other
+state or target; not enough room and a directory of another PV write `move-error` once and make nothing; the
+directory is not an orphan while the move runs and becomes one, with a whole `orphanTTL`, after a cancel; a
+stale cache cannot remove it; the new PV adopts the directory (marker, ack); the policy of the door allows one
+sender (the ServiceAccount of the agents, the node of the volume, an incoming directory that is ready) and
+refuses eight other cases. `internal/door`: the volume name reaches the policy; `Publish` and `Lookup` of the
+fingerprint and the port on the Node. `tools/cluster_fs_test.py` on a real XFS (the adoption of a directory
+and the marker helpers): 21 tests, 0 failed. `tools/cluster_e2e.py --only-pinned` on the Talos test cluster
+(the agents run with the door, the rsync of the image and a token for the source): 16 cases, 0 failed. In the
+case of the full move the target agent makes the incoming directory and the Node has the fingerprint; the
+test, in the place of the agent of the source node, pushes the volume through the door with the real
+`agent rsh` and rsync (a first pass, then a `--checksum` pass that sends nothing); after the switch the target
+agent adopts the directory and acks, and a pod on the target node reads the file, sees the hard link and the
+whole 3 MB file. **Found by that test:** with `-X` the sender copied the marker of its own directory over the
+incoming one, so the adoption failed and the move failed; the module now has `filter = -x user.xfsprovisioner.*`
+(checked in a container as well). **Also found, by a flaky unit test run 60 times (it failed in 2 of 30):** two workers could accept the same
+move twice (the second with a PVC from a cache that was behind) and the second accept cleared the signals
+that an agent had written meanwhile, `move-incoming` among them. That most likely explains one run of the
+cluster case in which the door answered `REFUSED` to the first push (the log was not kept then; the test
+now prints the log of the target agent when a push fails). Accepting again now only brings the PVC up to the
+PV and keeps the signals (`TestAcceptingAgainDoesNotClearTheSignals`). Not run: the agent of the source node (nothing sends the data by itself),
+a hostile sender, millions of files, a restart of the target agent in the middle of a move.
+
+**The chart with the door on** (`tools/chart_cluster_check.py`, 2026-12-14, Talos test cluster, 3 cases, 0 failed):
+the arguments of the agent name the ServiceAccount of the chart (`<namespace>/<name>-agent`) and the port, and
+are absent with the door off; the API server accepts every object (server-side dry run: `hostPort`,
+volumes, RBAC); after the RBAC objects are really applied, the ServiceAccount of the agents may create
+`tokenreviews` and patch nodes with the door on and may not create `tokenreviews` with it off (the check was
+shown to fail when the rule is always on). **Not run:** the chart installed with images that have the door
+(none is published: the released 0.2.0 images do not know `--door-addr`), so the DaemonSet with the door was
+never started from the chart; the e2e runs the same binaries from pods.
+
 ## What was run for the move, provisioner half (2026-12-14)
 
 Unit tests (`internal/provisioner/move_test.go`, under the race detector): the move is off unless

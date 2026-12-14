@@ -653,3 +653,22 @@ func TestJournalHoldsTheWholeNewPV(t *testing.T) {
 }
 
 var errCrash = errors.New("simulated crash")
+
+// A PVC that a cache shows without the state, after the move was accepted and an agent wrote a
+// signal, must not make the provisioner accept again and clear the signal (a race of two workers).
+func TestAcceptingAgainDoesNotClearTheSignals(t *testing.T) {
+	r := newRig(t, pinnedPV("n1"), boundClaim(nil), twoNodes()...)
+	r.startMove("n2")
+	r.signal(map[string]string{api.AnnMovePassesDone: "2"})
+	stale := r.pvc()
+	delete(stale.Annotations, api.AnnMoveState) // what the stale cache shows
+	if err := r.p.SyncMove(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.pv().Annotations[api.AnnMovePassesDone]; got != "2" {
+		t.Fatalf("the signal of the agent was cleared: %q", got)
+	}
+	r.wantState("copying")
+	r.sync()
+	r.wantState("ready-to-stop")
+}
