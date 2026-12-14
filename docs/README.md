@@ -19,6 +19,7 @@ Each page is one kind (tutorial, how-to, reference, explanation). A test
 | [supported-versions.md](supported-versions.md) | reference | versions that were run |
 | [testing.md](testing.md) | how-to | run the tests, see what was run |
 | [releasing.md](releasing.md) | how-to | make a release (maintainer) |
+| [updating-rsync.md](updating-rsync.md) | how-to | change the version of the rsync in the agent image (maintainer) |
 | [verifying-releases.md](verifying-releases.md) | how-to | check the signatures of a release |
 | [security.md](security.md) | explanation | know what to expect, the threat model, the assurance case |
 | [security-policies.md](security-policies.md) | reference | the rules for secrets, dependencies and findings |

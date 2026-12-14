@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/zystem/xfsprovisioner/internal/agent"
 	"github.com/zystem/xfsprovisioner/internal/class"
+	"github.com/zystem/xfsprovisioner/internal/door"
 	"github.com/zystem/xfsprovisioner/internal/nodelabel"
 	"github.com/zystem/xfsprovisioner/internal/observe"
 	"github.com/zystem/xfsprovisioner/internal/preflight"
@@ -36,6 +38,15 @@ import (
 )
 
 func main() {
+	// "agent rsh" is the remote shell of rsync in a move (SPEC 6.9): it connects to the
+	// door of the target node. It takes no flags; rsync passes the host and the command.
+	if len(os.Args) > 1 && os.Args[1] == "rsh" {
+		if err := door.RshFromEnv(context.Background(), os.Getenv, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "agent rsh:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
 		node      = flag.String("node-name", os.Getenv("NODE_NAME"), "name of this node (default: $NODE_NAME)")
 		className = flag.String("storage-class", "node-scratch", "name of the StorageClass, or several names separated by commas; their parameters are read once at start and must be the same")

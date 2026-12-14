@@ -69,6 +69,14 @@ def build(version, created):
                "The toolchain and the standard library: linked into the binaries.")
     pkgs.append(tool)
     rels.append({"spdxElementId": own["SPDXID"], "relationshipType": "STATIC_LINK", "relatedSpdxElement": tool["SPDXID"]})
+    # The static rsync of the agent image (SPEC 6.9): its version and checksum are in tools/build_rsync.py.
+    sys.path.insert(0, str(ROOT / "tools"))
+    import build_rsync
+    rs = pkg("rsync", build_rsync.VERSION, build_rsync.URL,
+             f"Built static into the agent image only, run as a separate process (GPL-3.0-or-later, see THIRD_PARTY.md); sha256 of the source {build_rsync.SHA256}.")
+    rs["licenseDeclared"] = "GPL-3.0-or-later"
+    pkgs.append(rs)
+    rels.append({"spdxElementId": own["SPDXID"], "relationshipType": "CONTAINS", "relatedSpdxElement": rs["SPDXID"]})
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
             "name": f"xfsprovisioner-{version}",
             "documentNamespace": f"https://github.com/zystem/xfsprovisioner/releases/tag/v{version}",

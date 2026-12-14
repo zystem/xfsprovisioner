@@ -495,7 +495,7 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
 - Reads the node label and the ack annotations. For a pinned class it also reads the
   one node that the scheduler chose (5.1c).
 
-### 6.9 Move transport (design, section 5.5; not built)
+### 6.9 Move transport (design, section 5.5; the door and the rsync in the image are built, the move is not)
 
 - **Program.** The original `rsync`, built static from a pinned source tarball whose
   signature is checked, copied into the agent image next to the agent (the image stays
@@ -522,7 +522,11 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
   it only for the ServiceAccount of the agent, when `authentication.kubernetes.io/node-name`
   in the answer is the node that the move leaves, for the PV that has `move-to` set to
   this node, and only in the states `copying` and `final-copy`. The agent writes the
-  reason of every refusal to its log.
+  reason of every refusal to its log. The answer to the sender is one word: `OK`,
+  `REFUSED` or `BUSY` (a session is running on that directory; there is one for each
+  incoming directory). Built in `internal/door` and run on two nodes of the Talos test
+  cluster by `tools/door_e2e.py` (the policy there is a fixed one; the real policy is the
+  state of the move and is not built).
 - **Rights.** The agent needs `CAP_SYS_CHROOT`, `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE`
   and `CAP_MKNOD` for the daemon (the spike ran privileged; the smallest set is not
   worked out). It starts the daemon with an argument list and waits for it with

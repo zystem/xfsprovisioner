@@ -3,3 +3,5 @@ tools
 charts
 docs
 *.md
+!tools/build_rsync.py
+!THIRD_PARTY.md
