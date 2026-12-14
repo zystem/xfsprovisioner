@@ -30,7 +30,7 @@ const (
 
 // agentSignals are the annotations that the agents write on the PV during a move. They are
 // removed when a move starts or stops, so that a later move does not see them.
-var agentSignals = []string{api.AnnMovePassesDone, api.AnnMoveSourceIdle, api.AnnMoveFinalDone, api.AnnMoveError}
+var agentSignals = []string{api.AnnMoveIncoming, api.AnnMovePassesDone, api.AnnMoveSourceIdle, api.AnnMoveFinalDone, api.AnnMoveError}
 
 func (p *Provisioner) now() time.Time {
 	if p.Now != nil {
@@ -125,6 +125,11 @@ func (p *Provisioner) SyncMove(ctx context.Context, pvc *corev1.PersistentVolume
 
 // accept checks that the move is possible and starts it, or fails it with a reason.
 func (p *Provisioner) accept(ctx context.Context, pvc *corev1.PersistentVolumeClaim, pv *corev1.PersistentVolume, to string) error {
+	// A second worker, or a PVC from a cache that is behind, may get here after the move was accepted
+	// and the agents have written signals: do not clear them, only bring the PVC up to the PV.
+	if st := pv.Annotations[api.AnnMoveState]; pv.Annotations[api.AnnMoveTarget] == to && (st == stCopying || st == stReady || st == stFinal) {
+		return p.patchPVC(ctx, pvc, map[string]any{api.AnnMoveState: st})
+	}
 	reason, err := p.refusal(ctx, pvc, pv, to)
 	if err != nil {
 		return err

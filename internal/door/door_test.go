@@ -78,11 +78,11 @@ func start(t *testing.T, mode string, srv *Server) *rig {
 }
 
 func (r *rig) cfg() DialConfig {
-	return DialConfig{Addr: r.addr, PinSHA256: r.pin, TokenFile: r.tokenFile, Timeout: 5 * time.Second}
+	return DialConfig{Addr: r.addr, PinSHA256: r.pin, TokenFile: r.tokenFile, Volume: "pvc-1", Timeout: 5 * time.Second}
 }
 
 func allow(path string) Authorize {
-	return func(context.Context, Identity) (Session, error) { return Session{Path: path}, nil }
+	return func(context.Context, Request) (Session, error) { return Session{Path: path}, nil }
 }
 
 func TestSessionBridgesTheConnectionToRsync(t *testing.T) {
@@ -99,7 +99,7 @@ func TestSessionBridgesTheConnectionToRsync(t *testing.T) {
 		t.Fatalf("arguments: %q", args)
 	}
 	conf, _ := rd.ReadString('\n')
-	for _, want := range []string{"use chroot = yes|", "write only = yes|", "numeric ids = yes|", "[move]|  path = " + in + "|"} {
+	for _, want := range []string{"use chroot = yes|", "write only = yes|", "numeric ids = yes|", "[move]|  path = " + in + "|", "filter = -x user.xfsprovisioner.*|"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("the module configuration lacks %q: %q", want, conf)
 		}
@@ -137,7 +137,7 @@ func TestRefusals(t *testing.T) {
 		want string
 	}{
 		{"a token the API server refuses", &Server{Reviewer: fakeReviewer{err: errors.New("no")}, Authorize: allow(in)}, nil, "REFUSED"},
-		{"a sender the policy refuses", &Server{Reviewer: fakeReviewer{id: good}, Authorize: func(context.Context, Identity) (Session, error) {
+		{"a sender the policy refuses", &Server{Reviewer: fakeReviewer{id: good}, Authorize: func(context.Context, Request) (Session, error) {
 			return Session{}, errors.New("wrong node")
 		}}, nil, "REFUSED"},
 		{"a relative path", &Server{Reviewer: fakeReviewer{id: good}, Authorize: allow("incoming")}, nil, "REFUSED"},
@@ -169,7 +169,7 @@ func TestOneSessionForEachDirectory(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	var which atomic.Value
 	which.Store(a)
-	r := start(t, "echo", &Server{Reviewer: fakeReviewer{id: Identity{Node: "n1"}}, Authorize: func(context.Context, Identity) (Session, error) {
+	r := start(t, "echo", &Server{Reviewer: fakeReviewer{id: Identity{Node: "n1"}}, Authorize: func(context.Context, Request) (Session, error) {
 		return Session{Path: which.Load().(string)}, nil
 	}})
 	c1, _, err := Dial(context.Background(), r.cfg())
@@ -281,7 +281,7 @@ func TestCheckPath(t *testing.T) {
 func TestRshFromEnv(t *testing.T) {
 	in := t.TempDir()
 	r := start(t, "echo", &Server{Reviewer: fakeReviewer{id: Identity{Node: "n1"}}, Authorize: allow(in)})
-	env := map[string]string{EnvAddr: r.addr, EnvPin: r.pin, EnvTokenFile: r.tokenFile}
+	env := map[string]string{EnvAddr: r.addr, EnvPin: r.pin, EnvTokenFile: r.tokenFile, EnvVolume: "pvc-1"}
 	var out strings.Builder
 	if err := RshFromEnv(context.Background(), func(k string) string { return env[k] }, strings.NewReader("x\n"), &out); err != nil {
 		t.Fatal(err)
@@ -289,12 +289,36 @@ func TestRshFromEnv(t *testing.T) {
 	if !strings.HasSuffix(out.String(), "x\n") {
 		t.Fatalf("output: %q", out.String())
 	}
-	for _, k := range []string{EnvAddr, EnvPin, EnvTokenFile} {
-		e := map[string]string{EnvAddr: "a", EnvPin: "b", EnvTokenFile: "c"}
+	for _, k := range []string{EnvAddr, EnvPin, EnvTokenFile, EnvVolume} {
+		e := map[string]string{EnvAddr: "a", EnvPin: "b", EnvTokenFile: "c", EnvVolume: "d"}
 		delete(e, k)
 		err := RshFromEnv(context.Background(), func(k string) string { return e[k] }, strings.NewReader(""), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("without %s: %v", k, err)
 		}
+	}
+}
+
+func TestTheVolumeReachesThePolicy(t *testing.T) {
+	in := t.TempDir()
+	got := make(chan Request, 1)
+	r := start(t, "echo", &Server{Reviewer: fakeReviewer{id: Identity{Node: "n1", ServiceAccount: "ns/sa"}}, Authorize: func(_ context.Context, req Request) (Session, error) {
+		got <- req
+		return Session{Path: in}, nil
+	}})
+	cfg := r.cfg()
+	cfg.Volume = "pvc-abc"
+	c, _, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	req := <-got
+	if req.Volume != "pvc-abc" || req.Node != "n1" || req.ServiceAccount != "ns/sa" {
+		t.Fatalf("the policy got %+v", req)
+	}
+	cfg.Volume = "has space"
+	if _, _, err := Dial(context.Background(), cfg); err == nil {
+		t.Fatal("a volume name with a space was sent")
 	}
 }

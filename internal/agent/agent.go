@@ -53,6 +53,12 @@ type Agent struct {
 	// FSSize is the size of the file system in bytes, for the percent form of
 	// maxVolumeSize.
 	FSSize func() uint64
+	// FSFree is the free space of the file system in bytes; nil turns off the check of room
+	// for the incoming directory of a move.
+	FSFree func() uint64
+	// DoorSA is the ServiceAccount ("namespace/name") of the agents: only a pod with it may
+	// open the door. Empty means that the door lets nobody in.
+	DoorSA string
 	// PodsUsing returns the PVCs ("namespace/name") that a pod on this node
 	// uses now. nil means unknown: nothing is then pruned and no unused time
 	// is reported.
@@ -156,6 +162,16 @@ func (a *Agent) SyncAll(ctx context.Context, pvs []*corev1.PersistentVolume) Res
 		requested[filepath.Base(pv.Spec.Local.Path)] = size
 		res.Applied++
 	}
+	// The incoming directories of the moves to this node (SPEC 5.5).
+	for _, pv := range pvs {
+		if !a.movingHere(pv) {
+			continue
+		}
+		if infos, err = a.prepareIncoming(ctx, infos, pv); err != nil {
+			a.Events.Eventf(pv, corev1.EventTypeWarning, "VolumeFailed", "node %s: incoming directory of a move: %v", a.Node, err)
+			res.Errors = append(res.Errors, fmt.Errorf("%s: %w", pv.Name, err))
+		}
+	}
 	res.Errors = append(res.Errors, a.cleanup(ctx, pvs, infos, requested, &res)...)
 	return res
 }
@@ -169,10 +185,15 @@ func (a *Agent) syncOne(ctx context.Context, infos []volume.Info, pv *corev1.Per
 	if err != nil {
 		return infos, 0, err
 	}
-	res, infos, err := a.Volumes.EnsureWith(infos, volume.Spec{
+	sp := volume.Spec{
 		Name: name, PVUID: string(pv.UID), Size: size,
 		Mode: a.Params.Mode, UID: a.Params.UID, GID: a.Params.GID,
-	})
+	}
+	// A PV that replaced another by a move takes over the incoming directory that the move filled.
+	if _, _, old, ok := api.ParseMovedFrom(pv.Annotations[api.AnnMovedFrom]); ok {
+		sp.AdoptFrom = volume.IncomingMarker(old)
+	}
+	res, infos, err := a.Volumes.EnsureWith(infos, sp)
 	if err != nil {
 		return infos, 0, err
 	}
@@ -279,6 +300,12 @@ func (a *Agent) cleanup(ctx context.Context, pvs []*corev1.PersistentVolume, inf
 	for _, in := range infos {
 		if in.PVUID == "" {
 			continue // not ours: never touched
+		}
+		if uid, inc := volume.IncomingUID(in.PVUID); inc {
+			// The directory that a move to this node is filling is not an orphan while the move runs.
+			if old := byUID[uid]; old != nil && a.movingHere(old) {
+				continue
+			}
 		}
 		pv, ok := byUID[in.PVUID]
 		if !ok && keptBy[in.PVUID] != "" {
@@ -408,7 +435,14 @@ func (a *Agent) removeOrphan(ctx context.Context, in volume.Info) error {
 	if err != nil {
 		return fmt.Errorf("list PVs: %w", err)
 	}
+	incoming, isIncoming := volume.IncomingUID(in.PVUID)
 	for _, pv := range list.Items {
+		if isIncoming {
+			if string(pv.UID) == incoming && a.movingHere(&pv) {
+				return fmt.Errorf("PV %s is being moved here; the cache was behind", pv.Name)
+			}
+			continue
+		}
 		if string(pv.UID) == in.PVUID {
 			return fmt.Errorf("PV %s still exists; the cache was behind", pv.Name)
 		}

@@ -312,16 +312,19 @@ The agent sets `xfsprovisioner.example/ready=true` on its node only when the pre
 fails it removes the label (or sets `false`) at once. The scheduler then does not put
 new pods with these volumes on that node. Running pods are not evicted.
 
-### 5.5 Flow: move a volume to another node (provisioner half built; the copying is not)
+### 5.5 Flow: move a volume to another node (provisioner and target agent built; the source agent is not)
 
 Status: a design from 2026-12-13, based on the spikes in 4.3 and 4.4. **Built and run
 (2026-12-14, off unless the provisioner has `--enable-move`):** the part of the provisioner: steps
 1, 4 (the switch, tried on the Talos test cluster), 5 (the provisioner's part), 6 (the end of the rollback
-copy) and 7, with the agents' signals played by a test. **Not built:** everything that the agents do
-(the incoming directory, the door and the rsync passes of steps 2 and 3, the rename of the directory,
-the `done` of the target agent). The agents' side of the contract is the PV annotations
-`move-target` (read), `move-passes-done`, `move-source-idle`, `move-final-done` and `move-error` (written),
-described in [docs/reference/storageclass.md](docs/reference/storageclass.md).
+copy) and 7, and **the agent of the target node** (2026-12-14): the incoming directory with the limit and
+the room check, the door with its policy, and the adoption of the directory when the PV has been replaced
+(step 5). **Not built:** what the agent of the **source** node does: the rsync passes of steps 2 and 3,
+`move-passes-done`, `move-source-idle`, `move-final-done`, the rename of the directory to `.moved`.
+The test plays that agent, with the real rsync, `agent rsh` and the door, so the data does arrive. The
+contract is the PV annotations `move-target`, `move-incoming`, `move-passes-done`, `move-source-idle`,
+`move-final-done` and `move-error`, described in
+[docs/reference/storageclass.md](docs/reference/storageclass.md).
 
 **Why.** A pinned volume (5.1c) stays on its node, and the volume is not highly
 available. Sometimes a person or a balancer (such as `kubik`) wants to move a workload
@@ -527,7 +530,10 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
   it only for the ServiceAccount of the agent, when `authentication.kubernetes.io/node-name`
   in the answer is the node that the move leaves, for the PV that has `move-to` set to
   this node, and only in the states `copying` and `final-copy`. The agent writes the
-  reason of every refusal to its log. The answer to the sender is one word: `OK`,
+  reason of every refusal to its log. The module has `filter = -x user.xfsprovisioner.*`: with
+  `-X` the sender would otherwise copy the marker of its own directory over the marker of the
+  incoming one (found on the cluster, 2026-12-14; the filter was checked in a container: the root
+  marker stays, other extended attributes are copied). The answer to the sender is one word: `OK`,
   `REFUSED` or `BUSY` (a session is running on that directory; there is one for each
   incoming directory). Built in `internal/door` and run on two nodes of the Talos test
   cluster by `tools/door_e2e.py` (the policy there is a fixed one; the real policy is the

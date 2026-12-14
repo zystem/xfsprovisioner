@@ -58,10 +58,12 @@ kubectl annotate pvc <name> xfsprovisioner.example/move-to=<node>
 kubectl get pvc <name> -o jsonpath='{.metadata.annotations.xfsprovisioner\.example/move-state}'
 ```
 
-**Status: only the provisioner half is built, and it is off unless the provisioner runs with
-`--enable-move` (chart value `provisioner.enableMove`).** The state machine, the replacement of the PV
-and the rollback copy work, but **no agent copies the data yet**: after `move-to` the state stays
-`copying` until something writes the signals of the agents on the PV, so do not use it on real data.
+**Status: the provisioner and the agent of the target node are built; the agent of the source node
+is not.** It is off unless the provisioner runs with `--enable-move` (chart value
+`provisioner.enableMove`) and the agents run with the door (`agent.door.enabled`). The state machine, the
+replacement of the PV, the rollback copy, the incoming directory and the door work, but **nothing sends the
+data yet**: after `move-to` the state stays `copying` until the agent of the source node writes its
+signals on the PV, so do not use it on real data.
 The flow and the states are in [../SPEC.md](../SPEC.md) 5.5; the annotations are in
 [reference/storageclass.md](reference/storageclass.md#annotations-and-labels).
 

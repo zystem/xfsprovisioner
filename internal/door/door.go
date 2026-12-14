@@ -49,6 +49,13 @@ type Reviewer interface {
 	Review(ctx context.Context, token string) (Identity, error)
 }
 
+// Request is what a sender asked for: who it is (from the token) and which volume it
+// wants to write, the name of the PV, which the sender names on the first line.
+type Request struct {
+	Identity
+	Volume string
+}
+
 // Session is what an Authorize function allows: the directory the sender may
 // write into. The path must be absolute and clean; it is the root of the
 // module, so rsync cannot write above it.
@@ -58,7 +65,7 @@ type Session struct {
 
 // Authorize decides whether the sender may open a session. Its error is only
 // logged: the sender gets the one word REFUSED.
-type Authorize func(ctx context.Context, id Identity) (Session, error)
+type Authorize func(ctx context.Context, req Request) (Session, error)
 
 // Server is the door of the target node.
 type Server struct {
@@ -124,16 +131,17 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		log.Warn("door: no token line", "error", err)
 		return
 	}
-	token := strings.TrimSpace(string(line))
+	// The first line is "<token> <volume>": a token has no space; the volume is the name of a PV.
+	token, volume, _ := strings.Cut(strings.TrimSpace(string(line)), " ")
 	id, err := s.Reviewer.Review(ctx, token)
 	if err != nil {
 		log.Warn("door: token refused", "error", err)
 		refuse(c)
 		return
 	}
-	sess, err := s.Authorize(ctx, id)
+	sess, err := s.Authorize(ctx, Request{Identity: id, Volume: strings.TrimSpace(volume)})
 	if err != nil {
-		log.Warn("door: sender not allowed", "node", id.Node, "serviceAccount", id.ServiceAccount, "pod", id.Pod, "error", err)
+		log.Warn("door: sender not allowed", "volume", volume, "node", id.Node, "serviceAccount", id.ServiceAccount, "pod", id.Pod, "error", err)
 		refuse(c)
 		return
 	}
@@ -260,7 +268,10 @@ func ModuleConfig(path string) string {
 		"gid = 0\n" +
 		"timeout = 300\n" +
 		"[move]\n" +
-		"  path = " + path + "\n"
+		"  path = " + path + "\n" +
+		// With -X the sender would copy the marker of its own directory over the marker of the incoming
+		// one (found in the cluster test), and a sender may not rewrite our markers at all.
+		"  filter = -x user.xfsprovisioner.*\n"
 }
 
 func (s *Server) writeConfig(path string) (string, error) {
@@ -308,6 +319,7 @@ type DialConfig struct {
 	Addr      string // host:port
 	PinSHA256 string // hex fingerprint of the certificate of the door
 	TokenFile string // a projected ServiceAccount token with the audience of the door
+	Volume    string // the name of the PV that the sender wants to write; no space
 	Timeout   time.Duration
 }
 
@@ -339,7 +351,11 @@ func Dial(ctx context.Context, cfg DialConfig) (net.Conn, *bufio.Reader, error) 
 		return nil, nil, err
 	}
 	conn.SetDeadline(time.Now().Add(orDefault(cfg.Timeout, 10*time.Second)))
-	if _, err := fmt.Fprintf(conn, "%s\n", strings.TrimSpace(string(tok))); err != nil {
+	if strings.ContainsAny(cfg.Volume, " \r\n\t") {
+		conn.Close()
+		return nil, nil, errors.New("the volume name has a space or a line break")
+	}
+	if _, err := fmt.Fprintf(conn, "%s %s\n", strings.TrimSpace(string(tok)), cfg.Volume); err != nil {
 		conn.Close()
 		return nil, nil, err
 	}
@@ -381,14 +397,15 @@ const (
 	EnvAddr      = "XFSP_DOOR_ADDR"
 	EnvPin       = "XFSP_DOOR_PIN"
 	EnvTokenFile = "XFSP_DOOR_TOKEN_FILE"
+	EnvVolume    = "XFSP_DOOR_VOLUME"
 )
 
 // RshFromEnv is the "rsh" mode of the agent binary: rsync starts it as its remote
 // shell with the host and the remote command as arguments, which it ignores; the
 // door is named by the environment.
 func RshFromEnv(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout io.Writer) error {
-	cfg := DialConfig{Addr: getenv(EnvAddr), PinSHA256: getenv(EnvPin), TokenFile: getenv(EnvTokenFile)}
-	for name, v := range map[string]string{EnvAddr: cfg.Addr, EnvPin: cfg.PinSHA256, EnvTokenFile: cfg.TokenFile} {
+	cfg := DialConfig{Addr: getenv(EnvAddr), PinSHA256: getenv(EnvPin), TokenFile: getenv(EnvTokenFile), Volume: getenv(EnvVolume)}
+	for name, v := range map[string]string{EnvAddr: cfg.Addr, EnvPin: cfg.PinSHA256, EnvTokenFile: cfg.TokenFile, EnvVolume: cfg.Volume} {
 		if v == "" {
 			return fmt.Errorf("%s is not set", name)
 		}

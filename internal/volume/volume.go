@@ -35,11 +35,14 @@ const (
 // Spec says what one volume must look like.
 type Spec struct {
 	Name  string // directory name, see DirName
-	PVUID string
-	Size  uint64 // bytes; must be > 0
-	Mode  fs.FileMode
-	UID   int
-	GID   int
+	PVUID string // the marker; for an incoming directory of a move see IncomingMarker
+	// AdoptFrom, when not empty, is a marker that the directory may have now and that
+	// is replaced by PVUID: the incoming directory of a move becomes the volume of the new PV.
+	AdoptFrom string
+	Size      uint64 // bytes; must be > 0
+	Mode      fs.FileMode
+	UID       int
+	GID       int
 }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
@@ -257,7 +260,7 @@ func (s *Store) ensure(infos []Info, sp Spec) (Result, error) {
 	defer f.Close()
 
 	if !res.Created {
-		if m := getMarker(f); m != sp.PVUID {
+		if m := getMarker(f); m != sp.PVUID && (sp.AdoptFrom == "" || m != sp.AdoptFrom) {
 			return res, fmt.Errorf("directory %s belongs to PV %q, not %q", sp.Name, m, sp.PVUID)
 		}
 	}
@@ -357,4 +360,17 @@ func (s *Store) Applied(name string) (uint64, bool, error) {
 		return 0, true, err
 	}
 	return u.HardBytes, true, nil
+}
+
+// IncomingPrefix starts the marker of a directory that a move is filling. It holds the UID of
+// the PV that is being moved, so the directory is not mistaken for the volume of another PV.
+const IncomingPrefix = "incoming:"
+
+// IncomingMarker is the marker of the incoming directory of the move of the PV with this UID.
+func IncomingMarker(oldPVUID string) string { return IncomingPrefix + oldPVUID }
+
+// IncomingUID returns the PV UID in the marker of an incoming directory.
+func IncomingUID(marker string) (string, bool) {
+	uid, ok := strings.CutPrefix(marker, IncomingPrefix)
+	return uid, ok && uid != ""
 }
