@@ -145,6 +145,35 @@ network. The decision (2026-12-13) is to use the **original rsync, built static,
 inetd mode** (section 6.9), not the library: lost hard links and attributes without an
 error are worse than an image with C code.
 
+### 4.4 Spike for section 5.5: the static rsync in inetd mode (2026-12-14)
+
+`rsync` 3.5.2 (protocol 33) was built static from the tarball of samba.org on Alpine 3.22:
+`./configure --disable-openssl --disable-xxhash --disable-zstd --disable-lz4 --disable-idn
+--disable-md2man`, `LDFLAGS=-static`, stripped: 923 KB, with ACLs and extended attributes
+(the checksum is MD5 only). Its `.asc` signature was downloaded but **not checked**.
+
+| Question | Result |
+|---|---|
+| Inetd mode | Works: `rsync --server --daemon --config=FILE .` on standard input and output, started by a program that stands in for the remote shell (`-e`); nothing listens. |
+| Fidelity (in a container, as root) | A second pass shows no difference (`-n -i`). Kept: hard links, owner and group 1234:5678, setuid, extended attribute, ACL, nanosecond mtime, sparse file (50 MiB file, 4 KiB on disk), FIFO, symbolic links (also ones that point to `/etc` and `../../..`), odd names (`-dash`, a space and a newline). |
+| Delta | A pass with no change sent 333 bytes. |
+| Interrupted and run again | Killed after 2 s at 41 MB of 120 MB, run again with `--partial --inplace`: identical file. A killed client leaves the old daemon holding the module (`max connections = 1`) for a second or two: the next try gets `@ERROR: max connections (1) reached`, so the agent must retry and must kill the child when the connection ends. |
+| Same size, same second | Missed by the quick check, found with `--checksum`. |
+| Two nodes of the Talos test cluster (a TLS door, below) | 33 MB (a tree with a hard link, links to `/etc`, a FIFO, owner) from worker-1 to worker-2: the listings are identical, the hard link and the owner are kept, `/etc` of the target was not touched, a second pass sent 250 bytes. |
+
+The door was a small Go program (not in the repository) with two modes: `serve` on the
+target (TLS 1.3 with a certificate it makes at start, a bearer token on the first line,
+`TokenReview` through the API server, then `rsync --daemon` on the connection) and `rsh`
+on the source (pins the fingerprint, sends the token, copies standard input and output).
+Things that went wrong and mean something for the design: the run **hung at the end**
+while `exec.Cmd.Stdin` was a reader that is not a file (`Wait` waits for the copy; fixed
+with `StdinPipe`), and a wrong fingerprint or a refused token ends with
+`did not see server greeting` on the rsync side, so the door must log the reason itself.
+
+Not run: millions of files (memory), a hostile client, the NetworkPolicy, the agent
+doing this in place of the spike program, a quota on the target directory during the
+copy, the signature check of the tarball, and anything on a node that is not Talos 1.14.
+
 ## 5. Architecture
 
 ```
@@ -320,15 +349,15 @@ Steps:
    `minFreePercent`; no other move of this PV may run. Otherwise `move-state` becomes
    `failed: <reason>`, the Event `MoveRefused` is written and nothing changes.
 2. **`copying`.** The agent of the target node makes the directory with the same
-   project limit and an *incoming* marker (`incoming:<old PV UID>`), then pulls the data
-   from the agent of the source node with rsync (section 6.9), `movePasses` times
-   (default 2), while the pod keeps running. The passes only make the last one short.
+   project limit and an *incoming* marker (`incoming:<old PV UID>`) and opens its door for
+   this move (section 6.9). The agent of the source node then pushes the data with rsync,
+   `movePasses` times (default 2), while the pod keeps running. The passes only make the last one short.
    Then `move-state` is `ready-to-stop` and the Event `MoveReadyToStop` is written.
 3. **Stop and `final-copy`.** The caller scales the workload to 0. When the source agent
    has seen no pod use the PVC for `moveQuiet` (default 15 s) it writes
    `move-source-idle`, then **renames the directory to `<directory>.moved`**. A pod that
    starts on the old node after this finds no path and waits instead of writing to stale
-   data. The target agent then does one more pass with `--checksum` (the quick check
+   data. The source agent then does one more pass with `--checksum` (the quick check
    misses a same-size change in the same second, 4.3) and `--delete`. If a pod used the
    PVC again before the rename, the move goes back to `ready-to-stop`.
 4. **`switching`** (provisioner). The affinity of a PV cannot be changed and a PVC cannot
@@ -474,27 +503,30 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
   GPL-3.0 text and the offer of the source go into the image and the repository; the
   SBOM and the VEX document list it. Its version is pinned, and its CVEs are watched by
   the weekly workflow (open question 13 in section 13).
-- **No listening rsync.** The source agent starts `rsync --daemon` in inetd mode for
-  each accepted connection, with the connection as its standard input and output and a
-  configuration it writes for this move: one module whose path is the directory of this
-  PV, `read only = yes`, `use chroot = yes`, `numeric ids = yes`, `max connections = 1`,
-  a timeout, and `refuse options` for everything that is not read. Nothing listens
-  except the agent's own TLS port.
-- **Between the agents.** The target agent runs the `rsync` client with
+- **The data goes by push, into a chroot.** The agent of the **target** node starts
+  `rsync --server --daemon` in inetd mode for each accepted connection (standard input
+  and output are the connection) with a configuration it writes for this move: one module
+  whose path is the incoming directory of this PV, `use chroot = yes`, `read only = no`,
+  `write only = yes`, `numeric ids = yes`, `max connections = 1`, a timeout, and
+  `refuse options` for what is not needed. Nothing listens except the agent's own TLS
+  port. The agent of the **source** node runs the `rsync` client with
   `--rsh=<the agent binary in rsh mode>` and `<node>::<module>`; the agent binary opens
-  the TLS connection to the source agent and bridges its standard input and output. So
-  the client needs no local socket either.
-- **Who may ask.** The TLS server certificate is made by the source agent at start and
+  the TLS connection and bridges its standard input and output. Pushing makes the
+  receiver, which runs as root and writes content the tenant chose, the rsync daemon
+  itself, and `use chroot` confines it to the incoming directory (open question 9).
+- **Who may ask.** The TLS server certificate is made by the target agent at start and
   its fingerprint is published in an annotation of the Node, so the client pins it. The
   client sends a projected ServiceAccount token with the audience
-  `xfsprovisioner-move`; the source agent asks the API server to review it
-  (`tokenreviews`, `create`) and accepts it only for the ServiceAccount of the agent,
-  from the node that `move-to` names, for the PV that has `move-to` set to that node,
-  and only in the states `copying` and `final-copy`.
-- **The receiver runs as root** and writes into a directory whose content is chosen by
-  the tenant. It must not follow a link out of the incoming directory. How to confine it
-  is open question 9 in section 13; hostile trees (links to `..`, links replaced during
-  the pass, device nodes) are part of the test plan.
+  `xfsprovisioner-move`; the target agent asks the API server to review it
+  (`tokenreviews`, `create`; the ClusterRole `system:auth-delegator` has it) and accepts
+  it only for the ServiceAccount of the agent, when `authentication.kubernetes.io/node-name`
+  in the answer is the node that the move leaves, for the PV that has `move-to` set to
+  this node, and only in the states `copying` and `final-copy`. The agent writes the
+  reason of every refusal to its log.
+- **Rights.** The agent needs `CAP_SYS_CHROOT`, `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE`
+  and `CAP_MKNOD` for the daemon (the spike ran privileged; the smallest set is not
+  worked out). It starts the daemon with an argument list and waits for it with
+  `StdinPipe` (see 4.4), and kills it when the connection ends.
 - **Options.** `-aHSX --numeric-ids --delete --partial`, and `--checksum` on the last
   pass; `--bwlimit` from `moveBandwidth`.
 
@@ -641,9 +673,10 @@ the result file is checked as well as the exit code; test ports are below 32768.
    a per-volume layout (`<basePath>/*/*.json`). Who changes the shipper configs, and
    in what order?
 8. Default quota size per app, and the node reserve (`minFreePercent`).
-9. How is the receiver of a move confined to the incoming directory? Candidates: run the
-   `rsync` client in a private mount namespace and `chroot` that holds only the incoming
-   directory and the binary; or check each path ourselves. Hostile trees must be tried.
+9. (Answered in design, 2026-12-14.) The receiver is the rsync daemon with `use chroot`
+   (6.9), pushed to by the source agent; links to `/etc` and `../../..` were copied as
+   links and nothing outside the module changed (4.4). Not run: a hostile client, links
+   replaced during a pass, device nodes, and the smallest set of capabilities.
 10. (Answered, 2026-12-14.) A PVC is `Bound` again after its PV is deleted and made
     again with the same name and `claimRef` (step 4 of 5.5), after a short `Lost` and a
     `ClaimLost` Event. Run on the Talos test cluster with a static PV (hostPath, class
@@ -651,13 +684,19 @@ the result file is checked as well as the exit code; test ports are below 32768.
     the second and wrote a file. Not run: a pod that was running during the replacement,
     the same with a PV made by this provisioner, a Kubernetes version other than the
     test cluster's.
-11. Does the projected ServiceAccount token carry the name of the node of its pod, so that
-    the source agent can tell which node asks? If not, the node must be proved another
-    way (for example a per-move secret).
-12. How do agents reach each other: `hostPort` on the DaemonSet, or `hostNetwork`? Which
-    port, and what NetworkPolicy fits?
+11. (Answered, 2026-12-14.) Yes. On Kubernetes 1.37.1 the token has the claim
+    `kubernetes.io.node.name`, and `TokenReview` returns it as
+    `authentication.kubernetes.io/node-name` (also the node UID and the pod name and UID);
+    a wrong audience is refused. Not run: other Kubernetes versions (the claim is tied to
+    the node binding of ServiceAccount tokens, which older versions may lack).
+12. (Partly answered, 2026-12-14.) `hostPort` works: a pod on worker-1 reached a pod on
+    worker-2 through the node address and port 8443, and also through the pod address.
+    Not run: `hostNetwork`, which port the add-on takes, and what NetworkPolicy fits.
 13. Pin and watch the `rsync` version (its CVEs are not seen by `govulncheck`); what the
-    weekly workflow checks, and how the GPL obligations are met in the images.
+    weekly workflow checks, and how the GPL obligations are met in the images. Known
+    from 4.4: 3.5.2 builds static on Alpine 3.22 in 923 KB. Open: the signature check of
+    the tarball, where the build lives (a Dockerfile stage with a pinned digest), and the
+    reproducibility of that build.
 
 ## 14. Rollout
 
