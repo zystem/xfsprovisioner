@@ -338,9 +338,14 @@ Steps:
       `xfsprovisioner.example/node` set to the target, and `moved-from`;
    2. set `persistentVolumeReclaimPolicy: Retain` on the old PV, so that nothing removes
       data when it goes;
-   3. delete the old PV and remove its finalizers; wait until it is gone;
-   4. create the new PV from the journal. The PVC refers to the PV by name, so it is
-      `Bound` again at once (it may show `Lost` for a moment; no pod runs).
+   3. delete the old PV and remove its finalizers; wait until it is gone. The delete
+      alone does not finish: `kubernetes.io/pv-protection` keeps a `Bound` PV in
+      `Terminating`, so the finalizer must be removed (run on a cluster, 2026-12-14);
+   4. create the new PV from the journal. The PVC refers to the PV by name and the
+      `claimRef` UID, so it is `Bound` again. It goes `Bound`, `Lost`, `Bound` within
+      seconds (8 s in the run) and the PVC gets the Warning Event `ClaimLost` ("Data on
+      the volume is lost!"), which is false here; no pod runs at that time. Alerts on
+      `ClaimLost` or on a PVC in `Lost` must allow for it.
 
    Every step is idempotent and reads its state from the cluster: a new leader that finds
    a journal and no PV creates it, and one that finds the old PV with `Retain` goes on.
@@ -639,9 +644,13 @@ the result file is checked as well as the exit code; test ports are below 32768.
 9. How is the receiver of a move confined to the incoming directory? Candidates: run the
    `rsync` client in a private mount namespace and `chroot` that holds only the incoming
    directory and the binary; or check each path ourselves. Hostile trees must be tried.
-10. Does a PVC stay `Bound` when its PV is deleted and made again with the same name and
-    `claimRef` (step 4 of 5.5)? This is a known manual procedure for local volumes but it
-    has not been run here. It is the first thing to try on a cluster.
+10. (Answered, 2026-12-14.) A PVC is `Bound` again after its PV is deleted and made
+    again with the same name and `claimRef` (step 4 of 5.5), after a short `Lost` and a
+    `ClaimLost` Event. Run on the Talos test cluster with a static PV (hostPath, class
+    without a provisioner), the PV moved from one worker to another, a new pod started on
+    the second and wrote a file. Not run: a pod that was running during the replacement,
+    the same with a PV made by this provisioner, a Kubernetes version other than the
+    test cluster's.
 11. Does the projected ServiceAccount token carry the name of the node of its pod, so that
     the source agent can tell which node asks? If not, the node must be proved another
     way (for example a per-move secret).
