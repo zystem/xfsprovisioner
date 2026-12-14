@@ -30,6 +30,12 @@ const (
 	// name). A PV without it is a floating volume: every ready node serves it.
 	AnnNode = Group + "/node"
 
+	// AnnMovedFrom is the PV annotation of a volume that was moved to this
+	// node: "<node>:<directory>:<old PV UID>". The agent of <node> keeps the
+	// directory that has the old UID as a rollback copy while a PV says so
+	// (SPEC 5.5, step 6).
+	AnnMovedFrom = Group + "/moved-from"
+
 	// AnnSelectedNode is the standard PVC annotation that the scheduler sets
 	// for a class with volumeBindingMode WaitForFirstConsumer.
 	AnnSelectedNode = "volume.kubernetes.io/selected-node"
@@ -51,4 +57,14 @@ func AckKey(node string) string {
 	}
 	h := sha256.Sum256([]byte(node))
 	return AnnAckPrefix + strings.TrimRight(node[:50], "-.") + "-" + hex.EncodeToString(h[:6])
+}
+
+// ParseMovedFrom splits the value of AnnMovedFrom. The three parts must be
+// there and none may be empty; node names, directory names and UIDs have no colon.
+func ParseMovedFrom(v string) (node, dir, uid string, ok bool) {
+	parts := strings.Split(v, ":")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
 }

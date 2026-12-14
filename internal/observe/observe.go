@@ -87,6 +87,8 @@ var (
 	dUnused     = prometheus.NewDesc("xfsprovisioner_volume_unused_seconds", "Seconds since a pod on this node used the volume (since the agent first saw it when it never did).", volLabels, nil)
 	dOrphans    = prometheus.NewDesc("xfsprovisioner_orphan_dirs", "Directories whose PV is gone and that wait for orphanTTL.", nil, nil)
 	dOrphanAge  = prometheus.NewDesc("xfsprovisioner_orphan_dir_age_seconds", "Age of the oldest orphan directory, in seconds; 0 when there is none.", nil, nil)
+	dKept       = prometheus.NewDesc("xfsprovisioner_kept_volumes", "Directories kept as rollback copies of volumes that moved to another node (a PV names them in moved-from).", nil, nil)
+	dKeptAge    = prometheus.NewDesc("xfsprovisioner_kept_volume_age_seconds", "Seconds since this agent first saw the oldest rollback copy; 0 when there is none.", nil, nil)
 	dReady      = prometheus.NewDesc("xfsprovisioner_node_ready", "1 when the node label ready is true.", nil, nil)
 	dReason     = prometheus.NewDesc("xfsprovisioner_node_ready_reason", "1 for the reason of the last preflight.", []string{"reason"}, nil)
 	dFSSize     = prometheus.NewDesc("xfsprovisioner_fs_size_bytes", "Size of the file system.", nil, nil)
@@ -112,7 +114,7 @@ func NewAgent() *Agent {
 
 // Describe implements prometheus.Collector.
 func (a *Agent) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{dUsed, dLimit, dInodes, dRequested, dOver, dUnused, dOrphans, dOrphanAge,
+	for _, d := range []*prometheus.Desc{dUsed, dLimit, dInodes, dRequested, dOver, dUnused, dOrphans, dOrphanAge, dKept, dKeptAge,
 		dReady, dReason, dFSSize, dFSFree, dOvercommit, dQuotaErrs, dReconErrs, dOrphansRm, dPruned, dLastPass} {
 		ch <- d
 	}
@@ -145,6 +147,8 @@ func (a *Agent) Collect(ch chan<- prometheus.Metric) {
 	}
 	g(dOrphans, float64(a.stats.Orphans))
 	g(dOrphanAge, a.stats.OldestOrphan.Seconds())
+	g(dKept, float64(a.stats.Kept))
+	g(dKeptAge, a.stats.OldestKept.Seconds())
 	r := 0.0
 	if a.ready {
 		r = 1

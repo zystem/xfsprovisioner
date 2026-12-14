@@ -23,6 +23,8 @@ old, and the series of a removed volume are gone at the next scrape.
 | `xfsprovisioner_volume_unused_seconds` | volume, namespace, pvc | Seconds since a pod on this node used the volume (since the agent first saw it, if never). Absent when unknown. |
 | `xfsprovisioner_orphan_dirs` | none | Directories whose PV is gone, waiting for `orphanTTL`. |
 | `xfsprovisioner_orphan_dir_age_seconds` | none | Age of the oldest one; `0` when none. |
+| `xfsprovisioner_kept_volumes` | none | Directories kept as rollback copies of volumes that moved to another node: a PV of the add-on names them in `moved-from`. They are not orphans and nothing removes them until that annotation goes. |
+| `xfsprovisioner_kept_volume_age_seconds` | none | Seconds since this agent first saw the oldest one (a restart starts the count anew); `0` when none. |
 | `xfsprovisioner_orphans_removed_total` | none | Orphan directories removed. |
 | `xfsprovisioner_files_pruned_total` | none | Files removed by `maxFileAge`. |
 | `xfsprovisioner_node_ready` | none | `1` when the node label is `true`. |

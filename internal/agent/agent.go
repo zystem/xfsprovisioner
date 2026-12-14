@@ -62,6 +62,7 @@ type Agent struct {
 	Now func() time.Time
 
 	orphanSince map[string]time.Time // directory name -> first seen without a PV
+	keptSince   map[string]time.Time // directory name -> first seen kept as a rollback copy
 	unusedSince map[string]time.Time // directory name -> first seen without a pod
 }
 
@@ -95,7 +96,12 @@ type Stats struct {
 	Volumes      []VolumeStat
 	Orphans      int
 	OldestOrphan time.Duration
-	AppliedSum   uint64 // sum of the limits, for the overcommit ratio
+	// Kept counts the rollback copies of volumes that moved away (a PV names
+	// them in moved-from); they are not orphans. OldestKept is since this
+	// agent first saw the oldest one, so it is a lower bound after a restart.
+	Kept       int
+	OldestKept time.Duration
+	AppliedSum uint64 // sum of the limits, for the overcommit ratio
 }
 
 // Result of one pass.
@@ -252,6 +258,11 @@ func (a *Agent) cleanup(ctx context.Context, pvs []*corev1.PersistentVolume, inf
 	if a.unusedSince == nil {
 		a.unusedSince = map[string]time.Time{}
 	}
+	if a.keptSince == nil {
+		a.keptSince = map[string]time.Time{}
+	}
+	keptBy := a.rollbackCopies(pvs)
+	seenKept := map[string]bool{}
 	var pods map[string]bool
 	podsKnown := false
 	if a.PodsUsing != nil {
@@ -270,6 +281,19 @@ func (a *Agent) cleanup(ctx context.Context, pvs []*corev1.PersistentVolume, inf
 			continue // not ours: never touched
 		}
 		pv, ok := byUID[in.PVUID]
+		if !ok && keptBy[in.PVUID] != "" {
+			// The volume moved to another node and PV keptBy names this directory.
+			seenKept[in.Name] = true
+			since, had := a.keptSince[in.Name]
+			if !had {
+				a.keptSince[in.Name] = now
+				since = now
+				a.log().Info("keeping a rollback copy of a moved volume", "directory", in.Name, "pv", keptBy[in.PVUID])
+			}
+			res.Stats.Kept++
+			res.Stats.OldestKept = max(res.Stats.OldestKept, now.Sub(since))
+			continue
+		}
 		if !ok {
 			seenOrphan[in.Name] = true
 			since, had := a.orphanSince[in.Name]
@@ -340,12 +364,41 @@ func (a *Agent) cleanup(ctx context.Context, pvs []*corev1.PersistentVolume, inf
 			delete(a.orphanSince, k)
 		}
 	}
+	for k := range a.keptSince {
+		if !seenKept[k] {
+			delete(a.keptSince, k)
+		}
+	}
 	for k := range a.unusedSince {
 		if !seenVol[k] {
 			delete(a.unusedSince, k)
 		}
 	}
 	return errs
+}
+
+// rollbackCopies maps the old PV UID to the name of the PV that keeps the
+// directory with that UID on this node: a PV of this add-on whose moved-from
+// is "<this node>:<directory>:<old UID>".
+func (a *Agent) rollbackCopies(pvs []*corev1.PersistentVolume) map[string]string {
+	out := map[string]string{}
+	for _, pv := range pvs {
+		if holder, uid := a.keeps(pv); holder != "" {
+			out[uid] = holder
+		}
+	}
+	return out
+}
+
+func (a *Agent) keeps(pv *corev1.PersistentVolume) (holder, uid string) {
+	if pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName {
+		return "", ""
+	}
+	node, _, uid, ok := api.ParseMovedFrom(pv.Annotations[api.AnnMovedFrom])
+	if !ok || node != a.Node {
+		return "", ""
+	}
+	return pv.Name, uid
 }
 
 // removeOrphan asks the API server itself (not the cache) whether a PV with
@@ -358,6 +411,9 @@ func (a *Agent) removeOrphan(ctx context.Context, in volume.Info) error {
 	for _, pv := range list.Items {
 		if string(pv.UID) == in.PVUID {
 			return fmt.Errorf("PV %s still exists; the cache was behind", pv.Name)
+		}
+		if holder, uid := a.keeps(&pv); holder != "" && uid == in.PVUID {
+			return fmt.Errorf("PV %s keeps the directory as a rollback copy; the cache was behind", holder)
 		}
 	}
 	if err := a.Volumes.Remove(in.Name, in.PVUID); err != nil {
