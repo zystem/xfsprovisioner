@@ -5,8 +5,10 @@ Each check is one test case: gofmt, go vet, staticcheck, govulncheck. A check
 that finds something fails; the exit code is 1 when any fails. The tool
 versions are pinned here, so a change of a tool is a change of this file.
 
-    python3 tools/code_checks.py
+    python3 tools/code_checks.py                       all of them -> results/code_checks.xml
+    python3 tools/code_checks.py --only govulncheck    one of them -> results/code_checks-govulncheck.xml
 """
+import argparse
 import os
 import pathlib
 import subprocess
@@ -40,10 +42,14 @@ def toolchain():
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", choices=[c[0] for c in CHECKS], help="run one check (the workflow govulncheck runs only that one)")
+    args = ap.parse_args()
+    checks = [c for c in CHECKS if args.only in (None, c[0])]
     env = dict(os.environ, GOFLAGS="-mod=mod", GOTOOLCHAIN=toolchain())
     suite = ET.Element("testsuite", name="code_checks")
     failed = 0
-    for name, cmd, output_fails in CHECKS:
+    for name, cmd, output_fails in checks:
         t0 = time.time()
         p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
         text = (p.stdout + p.stderr).strip()
@@ -56,11 +62,11 @@ def main():
             print(f"FAIL {name}\n{text[-3000:]}")
         else:
             print(f"PASS {name}")
-    suite.set("tests", str(len(CHECKS)))
+    suite.set("tests", str(len(checks)))
     suite.set("failures", str(failed))
-    out = ROOT / "results" / "code_checks.xml"
+    out = ROOT / "results" / (f"code_checks-{args.only.replace(' ', '-')}.xml" if args.only else "code_checks.xml")
     junit.write_junit(out, [suite])
-    tests, fails = junit.check_junit(out, expect_min_tests=len(CHECKS))
+    tests, fails = junit.check_junit(out, expect_min_tests=len(checks))
     print(f"{tests} checks, {fails} failed")
     sys.exit(1 if fails else 0)
 
