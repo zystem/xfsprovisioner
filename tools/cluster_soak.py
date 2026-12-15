@@ -85,6 +85,7 @@ class Soak:
         self.ids = 0
         # The orphan clock of an agent and the rollback queue of the provisioner live in memory, so a restart
         # starts them again (SPEC 6.5): the time rules below count from the last start of the program.
+        self.not_ready_since, self.not_ready_said = {}, set()
         self.chaos_lock = threading.Lock()  # a program is killed and started again with this held; the observer waits
         self.agent_start = {}
         self.prov_start = 0.0
@@ -365,7 +366,21 @@ class Soak:
                 e.start_provisioner(self.k, self.tmp, self.procs, append=True)
                 self.prov_start = time.time()
 
+    def ready_watch(self, now):
+        """A node whose label is not `ready` for more than 5 minutes is a finding (an agent that is killed is back in seconds)."""
+        ready = set(e.ready_nodes(self.k))
+        for n in self.nodes:
+            if n in ready:
+                self.not_ready_since.pop(n, None)
+                self.not_ready_said.discard(n)
+                continue
+            t0 = self.not_ready_since.setdefault(n, now)
+            if now - t0 > 300 and n not in self.not_ready_said:
+                self.not_ready_said.add(n)
+                self.finding("a node stays not ready", f"{n} has not had the label ready=true for {now - t0:.0f} s", self.diag())
+
     def observe_once(self):
+        self.ready_watch(time.time())
         self.programs_alive()
         pvs = [p for p in self.k.get("pv")["items"] if p["spec"].get("storageClassName") in (CLASS, PINNED)]
         dirs = {n: self.k.kc("-n", NS, "exec", f"agent-{n}", "--", "ls", BASE, check=False).stdout.split() for n in self.nodes}

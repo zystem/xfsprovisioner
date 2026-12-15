@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,5 +58,28 @@ func TestAllReasonsUnique(t *testing.T) {
 			t.Errorf("duplicate %s", r)
 		}
 		seen[r] = true
+	}
+}
+
+// A probe that was killed leaves a directory named with its process number; the next probe has another number.
+func TestRemoveProbeLeftoversRemovesEveryProbeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{".xfsprovisioner-probe-1", ".xfsprovisioner-probe-26890", "volume-a"} {
+		if err := os.MkdirAll(filepath.Join(dir, n, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, n, "data"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	removeProbeLeftovers(r)
+	left, _ := os.ReadDir(dir)
+	if len(left) != 1 || left[0].Name() != "volume-a" {
+		t.Fatalf("left: %v", left)
 	}
 }
