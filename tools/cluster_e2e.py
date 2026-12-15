@@ -218,9 +218,11 @@ def setup(k, nodes, tmp, procs, rep):
     for n in nodes:
         k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True, door=True))
     k.apply(pod("provisioner", node=nodes[0]))
-    for n in nodes:
-        k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/agent-{n}", "--timeout=120s")
-    k.kc("-n", NS, "wait", "--for=condition=Ready", "pod/provisioner", "--timeout=120s")
+    for pod_name in [f"agent-{n}" for n in nodes] + ["provisioner"]:
+        r = k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/{pod_name}", "--timeout=180s", check=False)
+        if r.returncode != 0:  # say why: the events of the pod are gone with the namespace
+            what = k.kc("-n", NS, "describe", "pod", pod_name, check=False).stdout[-2500:] + k.kc("-n", NS, "get", "pods", "-o", "wide", check=False).stdout
+            raise RuntimeError(f"pod {pod_name} is not Ready: {r.stderr.strip()}\n{what}")
     for n in nodes:
         k.kc("-n", NS, "exec", f"agent-{n}", "--", "mkdir", "-p", BASE)
         k.kc("-n", NS, "cp", "--", str(tmp / "agent"), f"agent-{n}:/tmp/agent")
