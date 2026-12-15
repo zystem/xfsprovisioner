@@ -97,7 +97,7 @@ def build(outdir, rsync=None):
 
 def pod(name, node=None, privileged=False, host_mount=False, command=None, extra=None, door=False):
     spec = {"restartPolicy": "Never", "serviceAccountName": "xfsp",
-            "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "3600"]}]}
+            "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "172800"]}]}
     if node:
         spec["nodeName"] = node
     c = spec["containers"][0]

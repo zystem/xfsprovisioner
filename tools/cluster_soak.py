@@ -85,6 +85,7 @@ class Soak:
         self.ids = 0
         # The orphan clock of an agent and the rollback queue of the provisioner live in memory, so a restart
         # starts them again (SPEC 6.5): the time rules below count from the last start of the program.
+        self.chaos_lock = threading.Lock()  # a program is killed and started again with this held; the observer waits
         self.agent_start = {}
         self.prov_start = 0.0
         (results / "findings").mkdir(parents=True, exist_ok=True)
@@ -302,6 +303,7 @@ class Soak:
             self.count(f"kill {what}")
             self.event("kill", what=what, node=node)
             try:
+                self.chaos_lock.acquire()
                 if what in ("agent", "both"):
                     e.kill_agent(self.k, node, self.procs)
                     e.start_agent(self.k, node, self.tmp, self.procs)
@@ -312,6 +314,9 @@ class Soak:
                     self.prov_start = time.time()
             except Exception as ex:
                 self.finding("chaos", f"{what} on {node}: {ex}")
+            finally:
+                if self.chaos_lock.locked():
+                    self.chaos_lock.release()
 
     # ---- the observer
     def proc_stat(self, pod, prog):
@@ -344,7 +349,23 @@ class Soak:
             except Exception as ex:
                 print(f"observer: {ex}", flush=True)
 
+    def programs_alive(self):
+        """A program that is not running although the test did not kill it is a finding (it crashed or its pod ended). It is started
+        again, so that the run goes on and shows what else happens."""
+        gone = lambda pod, prog: self.proc_stat(pod, prog) is None and (time.sleep(15) or self.proc_stat(pod, prog) is None)  # a started program takes a moment to appear
+        with self.chaos_lock:
+            for n in self.nodes:
+                if gone(f"agent-{n}", "agent"):
+                    self.finding("an agent is not running", f"no agent process in the pod of {n} that the test did not kill", self.diag())
+                    e.start_agent(self.k, n, self.tmp, self.procs)
+                    self.agent_start[n] = time.time()
+            if gone("provisioner", "provisioner"):
+                self.finding("the provisioner is not running", "no provisioner process in its pod that the test did not kill", self.diag())
+                e.start_provisioner(self.k, self.tmp, self.procs, append=True)
+                self.prov_start = time.time()
+
     def observe_once(self):
+        self.programs_alive()
         pvs = [p for p in self.k.get("pv")["items"] if p["spec"].get("storageClassName") in (CLASS, PINNED)]
         dirs = {n: self.k.kc("-n", NS, "exec", f"agent-{n}", "--", "ls", BASE, check=False).stdout.split() for n in self.nodes}
         now = time.time()
