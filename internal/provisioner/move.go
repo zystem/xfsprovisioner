@@ -396,6 +396,12 @@ func (p *Provisioner) rollback(ctx context.Context, pvc *corev1.PersistentVolume
 				p.again(pvc, left)
 			}
 		}
+		// The agent of the new node finds the old PV's UID in moved-from to take over the incoming directory it holds. Until it has
+		// (its ack is on the PV) moved-from stays, whatever confirm or the TTL say; the confirm stays on the PVC and is looked at again.
+		if drop && pv.Annotations[api.AckKey(pv.Annotations[api.AnnNode])] == "" {
+			p.again(pvc, 5*time.Second)
+			return nil
+		}
 		if drop {
 			if err := p.patchPV(ctx, pv.Name, map[string]any{api.AnnMovedFrom: nil, api.AnnMovedAt: nil}); err != nil {
 				return err

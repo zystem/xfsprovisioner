@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A confirm (`move-confirm`) or `rollbackTTL` that came before the agent of the new node had taken over the incoming directory dropped `moved-from`, the only place that holds the marker the agent needs for it. The directory stayed marked with the old PV's UID, every sync failed with `belongs to PV "incoming:..."`, and a pod that started then got an empty new directory (the data stayed in the old node's rollback copy). The provisioner now keeps `moved-from` (and the confirm on the PVC) until the new node has acknowledged the PV, and looks again after 5 s. Found by `tools/cluster_soak.py` (1 time in about 2.5 hours of load).
 - A move to a node that holds the incoming directory of an earlier, cancelled move of the same volume was refused with `directory ... belongs to PV "incoming:..."` until `orphanTTL`, once another move had replaced the PV. The target agent now removes that stale incoming directory (it has the marker of a PV that is gone) and makes it again. Found by `tools/cluster_soak.py`.
 
 ### Added

@@ -560,6 +560,7 @@ func TestConfirmDropsTheRollbackCopyAtOnce(t *testing.T) {
 	if r.pv().Annotations[api.AnnMovedFrom] == "" {
 		t.Fatal("no moved-from after the move")
 	}
+	r.signal(map[string]string{api.AckKey("n2"): "1048576"}) // the agent of the new node has taken over the directory
 	r.annotatePVC(map[string]string{api.AnnMoveConfirm: "true"})
 	r.sync()
 	if _, ok := r.pv().Annotations[api.AnnMovedFrom]; ok {
@@ -573,9 +574,46 @@ func TestConfirmDropsTheRollbackCopyAtOnce(t *testing.T) {
 	}
 }
 
+// moved-from is how the agent of the new node knows the marker of the incoming directory it must take over. A confirm (or the TTL) that came
+// before the agent had acked used to drop it, and the volume was left in a directory that no PV could use (found by tools/cluster_soak.py).
+func TestConfirmWaitsForTheAckOfTheNewNode(t *testing.T) {
+	r := newRig(t, pinnedPV("n1"), boundClaim(nil), twoNodes()...)
+	r.runToDone("n2")
+	r.annotatePVC(map[string]string{api.AnnMoveConfirm: "true"})
+	r.sync()
+	if r.pv().Annotations[api.AnnMovedFrom] == "" {
+		t.Fatal("moved-from was dropped before the new node took over its directory")
+	}
+	if _, ok := r.pvc().Annotations[api.AnnMoveConfirm]; !ok {
+		t.Fatal("move-confirm was taken off the PVC before it was done")
+	}
+	if got := r.requeue["pvc/app/logs"]; got != 5*time.Second {
+		t.Errorf("the PVC must come back soon: %v", got)
+	}
+	r.signal(map[string]string{api.AckKey("n2"): "1048576"})
+	r.sync()
+	if _, ok := r.pv().Annotations[api.AnnMovedFrom]; ok {
+		t.Error("moved-from is still there after the ack and move-confirm")
+	}
+	if _, ok := r.pvc().Annotations[api.AnnMoveConfirm]; ok {
+		t.Error("move-confirm is still on the PVC")
+	}
+}
+
+func TestRollbackTTLWaitsForTheAckOfTheNewNode(t *testing.T) {
+	r := newRig(t, pinnedPV("n1"), boundClaim(nil), twoNodes()...)
+	r.runToDone("n2")
+	r.now = r.now.Add(2 * time.Hour)
+	r.sync()
+	if r.pv().Annotations[api.AnnMovedFrom] == "" {
+		t.Fatal("moved-from was dropped at rollbackTTL before the new node took over its directory")
+	}
+}
+
 func TestRollbackTTLEndsTheRollbackCopy(t *testing.T) {
 	r := newRig(t, pinnedPV("n1"), boundClaim(nil), twoNodes()...)
 	r.runToDone("n2")
+	r.signal(map[string]string{api.AckKey("n2"): "1048576"})
 	r.sync()
 	key := "pvc/app/logs"
 	if got := r.requeue[key]; got != time.Hour {
