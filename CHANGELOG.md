@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- A move to a node that holds the incoming directory of an earlier, cancelled move of the same volume was refused with `directory ... belongs to PV "incoming:..."` until `orphanTTL`, once another move had replaced the PV. The target agent now removes that stale incoming directory (it has the marker of a PV that is gone) and makes it again. Found by `tools/cluster_soak.py`.
+
 ### Added
+
+- `tools/cluster_soak.py`: a soak test with chaos on a real cluster (volumes created, moved, cancelled and deleted in parallel for hours while the programs are killed at random; data checked after each move; time rules and leaks checked; see `docs/testing.md`). It is meant to run from Buildbot or GitHub, not from a laptop. `tools/cluster_e2e.py` can run in the cluster (`--context ""`) and without docker.
 
 - The agent of the source node of a move (SPEC 5.5, 6.9), so a move now copies the data (still off by default, experimental): it pushes the directory with the rsync of the image through the door of the target node, `movePasses` times while the pod runs (`move-passes-done`), writes `move-source-idle` after `moveQuiet` without a pod, renames the directory to `<directory>.moved`, sends a last pass with `--checksum` (`move-final-done`), and puts the directory back when the move ends without a switch. A run that fails is tried again later; a busy door is waited for; after 8 failures the move fails with `move-error`. New agent flag `--move-token-file` and, in the chart with the door on, a projected token with the audience `xfsprovisioner-move`. The directory store has `Rename`. The agent that has the door on can be the source and the target.
 

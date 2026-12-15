@@ -250,3 +250,23 @@ func TestAuthorizeMove(t *testing.T) {
 		})
 	}
 }
+
+// A move that was cancelled leaves its incoming directory, marked with the UID of the PV of that time. A move
+// to another node replaces the PV, so a later move to this node finds a directory of a PV that is gone: the
+// agent makes it again, it does not fail the move until orphanTTL (found by tools/cluster_soak.py).
+func TestStaleIncomingDirectoryOfACancelledMoveIsMadeAgain(t *testing.T) {
+	pv := movingPV("copying")
+	a, fv, cs, _ := setup(pv, pvcOf(incomingDir, "1048576"))
+	fv.dirs[incomingDir], fv.owner[incomingDir] = 1, "incoming:uid-of-the-pv-before-an-earlier-move"
+	res := a.SyncAll(context.Background(), []*corev1.PersistentVolume{pv})
+	if len(res.Errors) != 0 {
+		t.Fatal(res.Errors)
+	}
+	if fv.owner[incomingDir] != "incoming:uid-"+incomingDir || fv.dirs[incomingDir] != 1048576 {
+		t.Fatalf("the directory was not made again: %v, marker %q", fv.dirs, fv.owner[incomingDir])
+	}
+	got, _ := cs.CoreV1().PersistentVolumes().Get(context.Background(), pv.Name, metav1.GetOptions{})
+	if got.Annotations[api.AnnMoveError] != "" || got.Annotations[api.AnnMoveIncoming] != "n1" {
+		t.Errorf("annotations: %v", got.Annotations)
+	}
+}
