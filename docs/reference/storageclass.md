@@ -28,7 +28,7 @@ error, not ignored.
 
 | Name | On | Meaning |
 |---|---|---|
-| `xfsprovisioner.example/size` | PVC | The limit. Default: `requests.storage`. |
+| `xfsprovisioner.example/size` | PVC | The limit. Default: `requests.storage`. A size above 1 PiB is refused, in every way of writing it (`1E` is refused as `1000000000000000000` is). |
 | `volume.kubernetes.io/selected-node` | PVC | Set by the scheduler for a `WaitForFirstConsumer` class: the node the first pod is put on. The provisioner removes it when that node is gone or not ready, so that the scheduler chooses again. |
 | `xfsprovisioner.example/moved-from` | PV | `<node>:<directory>:<old PV UID>`. Written by a move of a volume to another node (SPEC 5.5, experimental). The agent of `<node>` does not take the directory with that UID for an orphan while a PV of the add-on has this annotation; it counts it in `xfsprovisioner_kept_volumes`. Remove the annotation to let the normal `orphanTTL` rule remove the directory. A value that is not three non-empty parts keeps nothing. |
 | `xfsprovisioner.example/move-to` | PVC | The node to move the volume to ([use.md](../use.md#move-a-volume-to-another-node-experimental)). Set by the caller; removing it before the switch cancels the move. Only with `--enable-move`. |

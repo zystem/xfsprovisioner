@@ -3,6 +3,7 @@ package provisioner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -300,12 +301,24 @@ func lastElem(path string) string {
 	return path
 }
 
+// parseJournal reads the journal on the PVC. The annotation can be edited by the owner of the PVC, so whatever is in it is input, not
+// something this program wrote.
+func parseJournal(raw string) (journal, error) {
+	var j journal
+	if err := json.Unmarshal([]byte(raw), &j); err != nil {
+		return journal{}, err
+	}
+	if j.OldUID == "" || j.PV.Name == "" {
+		return journal{}, errors.New("the journal has no old UID or no PV name")
+	}
+	return j, nil
+}
+
 // switchPV replaces the PV by the one in the journal. Every step reads the cluster and
 // can be run again after a crash: no journal entry is needed besides the one on the PVC.
 func (p *Provisioner) switchPV(ctx context.Context, pvc *corev1.PersistentVolumeClaim, params class.Params) error {
-	raw := pvc.Annotations[api.AnnMoveJournal]
-	var j journal
-	if err := json.Unmarshal([]byte(raw), &j); err != nil || j.OldUID == "" || j.PV.Name == "" {
+	j, err := parseJournal(pvc.Annotations[api.AnnMoveJournal])
+	if err != nil {
 		p.Events.Eventf(pvc, corev1.EventTypeWarning, "MoveFailed", "the journal of the move is not readable: %v", err)
 		return fmt.Errorf("journal of %s/%s: %v", pvc.Namespace, pvc.Name, err)
 	}

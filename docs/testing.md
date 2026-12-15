@@ -11,6 +11,7 @@ exit code is the verdict and the XML is read as well.
 | Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
 | End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases (with the move cases about 12 minutes); `--only-restart` only the cases that kill an agent in the middle of a move, about 8 minutes | `results/cluster_e2e.xml` |
+| Fuzz targets of the parsers (Go native fuzzing) | `tools/fuzz.py --seconds 30` | Go; `--seconds 1800` is the weekly run | `results/fuzz.xml`, and the inputs that fail in `internal/*/testdata/fuzz/` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
 | All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
 | Docs tests | `tools/doc_test.py` | Go, Helm | `results/doc_tests.xml` |
@@ -226,3 +227,18 @@ the case "target agent killed while a pass is received" the second pod did not b
 after `done` (the PV was on the target node, the PVC `Bound`); the next run passed and no log was kept. The
 case now prints the pods, the PVs, the node labels, the `describe` of the pod and the tails of the agent
 logs when it fails.
+
+## Fuzzing (2026-12-16)
+
+The seed inputs are in the code (`f.Add`) and are replayed by every `go test`. `tools/fuzz.py` runs each `FuzzXxx` target for a time (one at a time: the tool takes
+one target for each run) and writes `results/fuzz.xml`; the workflow `fuzz` runs it with 30 seconds on every pull request and with 1800 seconds every week. A failing
+input is written by Go to `testdata/fuzz/<target>/` of the package: it is committed with the fix and is then a regression test.
+
+Targets: `FuzzParseSize` (volume), `FuzzParse` (class: StorageClass parameters), `FuzzParseMovedFrom` (api), `FuzzParseJournal` (provisioner), `FuzzParse` (mountinfo), `FuzzModuleConfigPath` (door).
+The input that the program does not read this way, and so has no target: the output of `xfs_quota` (the program uses the quota system calls, not the text), and the rsync stream (the program
+does not parse it: rsync does).
+
+**Run on 2026-12-16** on a workstation, 20 to 30 seconds for each target: the first run found that `ParseSize` accepted `1E` and refused the same number written out (fixed:
+a size above 1 PiB is refused in every notation); the other five targets found nothing (13.9 million executions of `ParseMovedFrom`, 3.1 million of `class.Parse`, 6.3 million of mountinfo,
+0.3 million of the journal, 0.5 million of the door's path in 20 to 56 seconds). **Not run:** the weekly run of 30 minutes for each target, the workflow on GitHub, and a fuzz target of the door's
+first line (a token and a volume name: split on a space, nothing more).
