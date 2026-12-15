@@ -191,7 +191,8 @@ class Soak:
 
     def clear_move(self, v):
         self.k.kc("-n", NS, "annotate", "pvc", v["name"], f"{GROUP}/move-to-", check=False)
-        self.wait("move cleared", lambda: self.pvc_ann(v["name"], "move-state") is None and (self.pv_of(v["name"])["metadata"]["annotations"].get(f"{GROUP}/move-target") is None), 120, every=3)
+        # "done" of the last move stays on the PVC until the next move starts, so it is not a move that is going on
+        self.wait("move cleared", lambda: self.pvc_ann(v["name"], "move-state") in (None, "done") and (self.pv_of(v["name"])["metadata"]["annotations"].get(f"{GROUP}/move-target") is None), 120, every=3)
 
     # ---- the lifecycles
     def move_volume(self, w, rnd):
