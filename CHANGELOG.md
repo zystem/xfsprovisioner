@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- A preflight probe that was killed in the middle left `.xfsprovisioner-probe-<pid>` with its data under the probe's project, which has a limit of 1 MiB. The next probe has another process number, removed only a directory of its own number, and then failed at once with `probe create file: ... no space left on device`: the node stayed `ready=false` and no volume could be made on it until somebody removed the directory. The probe now removes every `.xfsprovisioner-probe-*` directory before it starts. (In a container the agent is usually process 1, so its own name matched; the fault shows when the number changes.) Found by `tools/cluster_soak.py`: one node was not ready for the last hours of the run.
+- A confirm (`move-confirm`) or `rollbackTTL` that came before the agent of the new node had taken over the incoming directory dropped `moved-from`, the only place that holds the marker the agent needs for it. The directory stayed marked with the old PV's UID, every sync failed with `belongs to PV "incoming:..."`, and a pod that started then got an empty new directory (the data stayed in the old node's rollback copy). The provisioner now keeps `moved-from` (and the confirm on the PVC) until the new node has acknowledged the PV, and looks again after 5 s. Found by `tools/cluster_soak.py` (1 time in about 2.5 hours of load).
+- A move to a node that holds the incoming directory of an earlier, cancelled move of the same volume was refused with `directory ... belongs to PV "incoming:..."` until `orphanTTL`, once another move had replaced the PV. The target agent now removes that stale incoming directory (it has the marker of a PV that is gone) and makes it again. Found by `tools/cluster_soak.py`.
+
 ### Added
+
+- `tools/cluster_soak.py`: a soak test with chaos on a real cluster (volumes created, moved, cancelled and deleted in parallel for hours while the programs are killed at random; data checked after each move; time rules and leaks checked; see `docs/testing.md`). It is meant to run from Buildbot or GitHub, not from a laptop. `tools/cluster_e2e.py` can run in the cluster (`--context ""`) and without docker.
 
 - The agent of the source node of a move (SPEC 5.5, 6.9), so a move now copies the data (still off by default, experimental): it pushes the directory with the rsync of the image through the door of the target node, `movePasses` times while the pod runs (`move-passes-done`), writes `move-source-idle` after `moveQuiet` without a pod, renames the directory to `<directory>.moved`, sends a last pass with `--checksum` (`move-final-done`), and puts the directory back when the move ends without a switch. A run that fails is tried again later; a busy door is waited for; after 8 failures the move fails with `move-error`. New agent flag `--move-token-file` and, in the chart with the door on, a projected token with the audience `xfsprovisioner-move`. The directory store has `Rename`. The agent that has the door on can be the source and the target.
 

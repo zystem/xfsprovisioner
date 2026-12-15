@@ -4,8 +4,10 @@ package preflight
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -147,7 +149,7 @@ func probe(base, dev string) (err error) {
 	}
 	defer r.Close()
 	name := fmt.Sprintf(".xfsprovisioner-probe-%d", os.Getpid())
-	_ = r.RemoveAll(name) // a leftover of a crashed probe
+	removeProbeLeftovers(r) // of a probe that a kill cut short, by whatever process number it had
 	if err := r.Mkdir(name, 0o700); err != nil {
 		return fmt.Errorf("probe mkdir: %w", err)
 	}
@@ -187,4 +189,22 @@ func probe(base, dev string) (err error) {
 		return fmt.Errorf("probe: writing 2 MiB under a 1 MiB limit gave %v, wanted ENOSPC", werr)
 	}
 	return nil
+}
+
+const probePrefix = ".xfsprovisioner-probe-"
+
+// removeProbeLeftovers removes the directories of earlier probes. The name of a probe has the process number, so the probe of a
+// process that was killed (a restart with another number) left a directory whose 1 MiB of data counted against the probe's project
+// and made every later probe fail with ENOSPC: the node stayed not ready until somebody removed it (found by tools/cluster_soak.py).
+// Only one probe runs at a time, so every directory with this prefix is a leftover.
+func removeProbeLeftovers(r *os.Root) {
+	entries, err := fs.ReadDir(r.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), probePrefix) {
+			_ = r.RemoveAll(e.Name())
+		}
+	}
 }
