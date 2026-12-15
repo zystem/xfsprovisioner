@@ -154,7 +154,8 @@ def main():
     ap.add_argument("--context", required=True)
     ap.add_argument("--workers", required=True, help="comma separated node names, each with the logs volume")
     ap.add_argument("--results", default=str(ROOT / "results"))
-    ap.add_argument("--only-pinned", action="store_true", help="run only the pinned-volume cases (about 3 minutes); the full run takes about 25")
+    ap.add_argument("--only-pinned", action="store_true", help="run only the pinned-volume cases (about 12 minutes with the move cases); the full run takes about 25")
+    ap.add_argument("--only-restart", action="store_true", help="run only the cases that kill an agent in the middle of a move (about 8 minutes)")
     a = ap.parse_args()
     nodes = a.workers.split(",")
     k = Cluster(a.context)
@@ -162,7 +163,7 @@ def main():
     procs = []
     results = pathlib.Path(a.results)
     results.mkdir(parents=True, exist_ok=True)
-    state = {"only_pinned": a.only_pinned}
+    state = {"only_pinned": a.only_pinned, "only_restart": a.only_restart, "procs": procs}
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
@@ -218,15 +219,39 @@ def setup(k, nodes, tmp, procs, rep):
     k.kc("-n", NS, "cp", "--", str(tmp / "provisioner"), "provisioner:/tmp/provisioner")
     k.kc("-n", NS, "exec", "provisioner", "--", "chmod", "+x", "/tmp/provisioner")
     for n in nodes:
-        procs.append(subprocess.Popen(
-            ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
-             "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
-             "--min-free-percent=1", f"--door-addr=:{DOOR_PORT}", f"--door-service-account={NS}/xfsp",
-             "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door", "--move-token-file=/t/token"], stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "w"), text=True))
+        start_agent(k, n, tmp, procs)
     procs.append(subprocess.Popen(
         ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
          "/tmp/provisioner", "--lease-name=xfsp-e2e", "--enable-move"], stdout=subprocess.DEVNULL,
         stderr=open(tmp / "provisioner.log", "w"), text=True))
+
+
+def start_agent(k, n, tmp, procs):
+    """The agent of node n, run from its pod. The log is appended to, so a restart keeps what came before."""
+    p = subprocess.Popen(
+        ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
+         "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
+         "--min-free-percent=1", f"--door-addr=:{DOOR_PORT}", f"--door-service-account={NS}/xfsp",
+         "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door", "--move-token-file=/t/token"],
+        stdout=subprocess.DEVNULL, stderr=open(tmp / f"agent-{n}.log", "a"), text=True)
+    p.node = n
+    procs.append(p)
+    return p
+
+
+def kill_agent(k, n, procs):
+    """What a container restart does: the agent and everything it started (rsync, agent rsh) die at once.
+    The pids come from pidof of the two program names; nothing is matched on command lines."""
+    pids = []
+    for prog in ("agent", "rsync"):
+        r = k.kc("-n", NS, "exec", f"agent-{n}", "--", "pidof", prog, check=False)
+        pids += r.stdout.split()
+    if not pids:
+        raise AssertionError(f"no agent process in the pod of {n}")
+    k.kc("-n", NS, "exec", f"agent-{n}", "--", "kill", "-9", *pids, check=False)
+    for p in procs:
+        if getattr(p, "node", None) == n and p.poll() is None:
+            p.wait(timeout=30)
 
 
 def metrics_of(k, node):
@@ -260,6 +285,9 @@ def scenarios(k, nodes, rep, state):
         assert got
     rep.case("agents label the nodes ready", labels)
     if rep.failed:
+        return
+    if state.get("only_restart"):
+        restart_scenarios(k, nodes, rep, state)
         return
     if state.get("only_pinned"):
         pinned_scenarios(k, nodes, rep, state)
@@ -607,6 +635,7 @@ def pinned_scenarios(k, nodes, rep, state):
     rep.case("pinned: a PV made again on another node is accepted by that agent (directory, quota, ack)", replaced_on_other_node)
 
     move_scenarios(k, nodes, rep, state)
+    restart_scenarios(k, nodes, rep, state)
 
     def delete():
         k.kc("-n", NS, "delete", "pvc", "pin", "--wait=true", "--timeout=60s")
@@ -668,8 +697,9 @@ def move_scenarios(k, nodes, rep, state):
 
     def cancelled():
         ann("pvc", "mv", move_to=mv["other"])
-        state_is("copying")
-        assert pv_ann("move-target") == mv["other"]
+        # "copying" can last less than a second (the incoming directory may be there already), so the test
+        # waits for what stays: the target on the PV.
+        k.wait_for("the move is accepted", lambda: pv_ann("move-target") == mv["other"], timeout=40)
         # The agents copy while the pod runs; the move then waits for the caller to stop the workload.
         state_is("ready-to-stop", 120)
         assert pv_ann("move-passes-done") == "2", pv_ann("move-passes-done")
@@ -700,7 +730,7 @@ def move_scenarios(k, nodes, rep, state):
     def switched():
         mv["kept_before"] = kept(mv["node"])  # earlier cases leave kept volumes too
         ann("pvc", "mv", move_to=mv["other"])
-        state_is("copying")
+        k.wait_for("the move is accepted", lambda: pv_ann("move-target") == mv["other"], timeout=40)
         # The agent of the target node makes the incoming directory and says so.
         k.wait_for("the incoming directory is ready", lambda: pv_ann("move-incoming") == mv["other"], timeout=40)
         left = k.kc("-n", NS, "exec", f"agent-{mv['other']}", "--", "ls", BASE).stdout.split()
@@ -755,6 +785,89 @@ def move_scenarios(k, nodes, rep, state):
         k.kc("-n", NS, "delete", "pvc", "mv", "--wait=true", "--timeout=60s")
         k.wait_for("PV gone", lambda: k.kc("get", "pv", mv["pv"], check=False).returncode != 0, timeout=60)
     rep.case("move: deleting the PVC removes the new PV", cleanup)
+
+
+def restart_scenarios(k, nodes, rep, state):
+    """A move whose agent is killed and started again in the middle (what a container restart does). The data
+    is 300 MB of random bytes, so that a pass lasts for seconds and the kill falls into it; the test waits
+    for the log line that says what the agents are doing and kills at once. The end must be the same as
+    without a kill: the move is done and the content is the same (sha256)."""
+    log = lambda n: (state["tmp"] / f"agent-{n}.log")
+    count = lambda n, text: log(n).read_text().count(text)
+    procs = state["procs"]
+
+    def one(tag, victim, trigger):
+        try:
+            _one(tag, victim, trigger)
+        except Exception as e:
+            name = f"rs-{tag}"
+            extra = []
+            for what in (["-n", NS, "get", "pods,pvc", "-o", "wide"], ["get", "pv", "-o", "wide"],
+                         ["-n", NS, "describe", "pod", f"{name}-2"], ["get", "nodes", "-L", f"{GROUP}/ready"]):
+                extra.append("$ kubectl " + " ".join(what) + "\n" + k.kc(*what, check=False).stdout[-1800:])
+            for n in nodes:
+                extra.append(f"log of the agent of {n}:\n" + "\n".join(log(n).read_text().splitlines()[-12:]))
+            raise type(e)(f"{e}\n" + "\n".join(extra)) from None
+
+    def _one(tag, victim, trigger):
+        name = f"rs-{tag}"
+        pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+               "metadata": {"name": name, "namespace": NS, "annotations": {f"{GROUP}/size": "400Mi"}},
+               "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": PINNED,
+                        "resources": {"requests": {"storage": "1Gi"}}}}
+        pa = lambda key: k.get("-n", NS, "pvc", name)["metadata"].get("annotations", {}).get(f"{GROUP}/{key}")
+        k.apply(pvc)
+        k.apply(app_pod(f"{name}-1", name, ["sh", "-c", "head -c 300000000 /dev/urandom > /d/big; sha256sum /d/big > /d/sum; echo written; sleep 600"]))
+        k.wait_for("data written", lambda: "written" in k.kc("-n", NS, "logs", f"{name}-1").stdout, timeout=180)
+        src = k.get("-n", NS, "pod", f"{name}-1")["spec"]["nodeName"]
+        dst = [n for n in nodes if n != src][-1]
+        pv = k.get("-n", NS, "pvc", name)["spec"]["volumeName"]
+        sessions = count(dst, "door: session")
+        renamed = count(src, "volume renamed")
+        pushed0 = count(src, "pushed a volume")
+        final0 = count(src, "final=true")
+        k.kc("-n", NS, "annotate", "pvc", name, f"{GROUP}/move-to={dst}", "--overwrite")
+        who = dst if victim == "target" else src
+        if trigger == "pass":
+            k.wait_for("a push has begun", lambda: count(dst, "door: session") > sessions, timeout=90, every=0.2)
+        else:
+            k.wait_for("the pass of the running pod is done", lambda: pa("move-state") == "ready-to-stop", timeout=180)
+            k.kc("-n", NS, "delete", "pod", f"{name}-1", "--wait=true", "--timeout=90s")
+            k.wait_for("the directory is renamed", lambda: count(src, "volume renamed") > renamed, timeout=120, every=0.2)
+        failed_before = count(src, "push of a volume failed")
+        pushed_before = count(src, "pushed a volume")
+        final_before = count(src, "final=true")
+        kill_agent(k, who, procs)
+        start_agent(k, who, state["tmp"], procs)
+        if victim == "target" and trigger == "pass":
+            k.wait_for("the push that was cut shows as a failure", lambda: count(src, "push of a volume failed") > failed_before, timeout=60)
+        if trigger == "pass":
+            k.wait_for("the passes are done", lambda: pa("move-state") == "ready-to-stop", timeout=240)
+            k.kc("-n", NS, "delete", "pod", f"{name}-1", "--wait=true", "--timeout=90s")
+        k.wait_for("move done", lambda: pa("move-state") == "done", timeout=300, every=2)
+        # What the kill cut, from the logs (printed, not asserted: the window is a race the test cannot force).
+        print(f"  evidence {tag}: runs that failed after the kill: {count(src, 'push of a volume failed') - failed_before}; "
+              f"runs finished before the kill: {pushed_before - pushed0}, of them last passes: {final_before - final0}; "
+              f"last passes finished after the kill: {count(src, 'final=true') - final_before}", flush=True)
+        k.wait_for("PVC Bound", lambda: k.get("-n", NS, "pvc", name)["status"].get("phase") == "Bound", timeout=60)
+        assert k.get("pv", pv)["metadata"]["annotations"][f"{GROUP}/node"] == dst
+        k.apply(app_pod(f"{name}-2", name, ["sh", "-c", "sha256sum -c /d/sum; wc -c < /d/big; sleep 600"]))
+        k.wait_for("second pod running", lambda: k.get("-n", NS, "pod", f"{name}-2")["status"].get("phase") == "Running", timeout=150)
+        got = k.wait_for("check printed", lambda: len(k.kc("-n", NS, "logs", f"{name}-2").stdout.split()) >= 3 and k.kc("-n", NS, "logs", f"{name}-2").stdout.split())
+        assert got[:2] == ["/d/big:", "OK"] and got[2] == "300000000", f"the data is not whole after the restart: {got}"
+        on_src = k.kc("-n", NS, "exec", f"agent-{src}", "--", "ls", BASE).stdout.split()
+        assert any(x.endswith(".moved") for x in on_src), f"no rollback copy on {src}: {on_src}"
+        k.kc("-n", NS, "delete", "pod", f"{name}-2", "--wait=true", "--timeout=90s")
+        k.kc("-n", NS, "annotate", "pvc", name, f"{GROUP}/move-confirm=true", "--overwrite")
+        k.kc("-n", NS, "delete", "pvc", name, "--wait=true", "--timeout=90s")
+        k.wait_for("PV gone", lambda: k.kc("get", "pv", pv, check=False).returncode != 0, timeout=90)
+
+    for tag, victim, trigger, what in (
+            ("t-pass", "target", "pass", "the agent of the target node is killed while a pass is being received"),
+            ("s-pass", "source", "pass", "the agent of the source node is killed while it sends a pass"),
+            ("s-final", "source", "final", "the agent of the source node is killed after it renamed the directory"),
+            ("t-final", "target", "final", "the agent of the target node is killed when the last pass begins")):
+        rep.case(f"move: {what}; the move still ends with the whole data", lambda t=tag, v=victim, g=trigger: one(t, v, g))
 
 
 def orphan_counted(k, nodes):

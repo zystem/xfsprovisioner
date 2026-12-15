@@ -70,8 +70,8 @@ The flow and the states are in [../SPEC.md](../SPEC.md) 5.5; the annotations are
 [reference/storageclass.md](reference/storageclass.md#annotations-and-labels).
 
 Not run: a workload that uses the volume while it is replaced, a move back with the kept directory as
-the base, `rollbackTTL` to its end, a restart of an agent in the middle of a move, a volume with millions
-of files.
+the base, `rollbackTTL` to its end, a restart of the provisioner in the middle of a move on the cluster
+(unit tests only), a volume with millions of files.
 
 ## Where the data is
 
