@@ -12,6 +12,7 @@ exit code is the verdict and the XML is read as well.
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
 | End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases (with the move cases about 12 minutes); `--only-restart` only the cases that kill an agent in the middle of a move, about 8 minutes | `results/cluster_e2e.xml` |
 | Fuzz targets of the parsers (Go native fuzzing) | `tools/fuzz.py --seconds 30` | Go; `--seconds 1800` is the weekly run | `results/fuzz.xml`, and the inputs that fail in `internal/*/testdata/fuzz/` |
+| Soak test with chaos on a cluster (hours) | `tools/cluster_soak.py --context <ctx> --workers <n1,n2,n3> --hours 8` | the same as the e2e; **runs for hours: start it from Buildbot or GitHub, not from a laptop that can sleep** (see below). `--hours 0.1` is a try (the end checks add up to 25 minutes) | `results/cluster_soak.xml`, `results/soak-events.jsonl`, `results/soak-samples.csv`, `results/findings/` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
 | All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
 | Docs tests | `tools/doc_test.py` | Go, Helm | `results/doc_tests.xml` |
@@ -242,3 +243,29 @@ does not parse it: rsync does).
 a size above 1 PiB is refused in every notation); the other five targets found nothing (13.9 million executions of `ParseMovedFrom`, 3.1 million of `class.Parse`, 6.3 million of mountinfo,
 0.3 million of the journal, 0.5 million of the door's path in 20 to 56 seconds). **Not run:** the weekly run of 30 minutes for each target, the workflow on GitHub, and a fuzz target of the door's
 first line (a token and a volume name: split on a space, nothing more).
+## Soak test with chaos (`tools/cluster_soak.py`, 2026-12-15)
+
+For the hours it runs, one worker creates and deletes volumes without a move, and five move a volume each: the move is normal, cancelled in the
+middle, started after the workload stopped early, or cut by the deletion of the PVC. Every few minutes (1 to 4) a program is killed with `kill -9`
+(an agent with its rsync, the provisioner, or an agent and the provisioner) and started again. After each move a new pod checks the data: sha256 of random
+files, a hard link, a sparse file, and a log with one numbered line per 0.3 s (a line the workload had acknowledged must be there, and the numbers have
+no gap). Every minute it checks the time rules (a directory that no PV accounts for is removed after `orphanTTL`, `moved-from` goes at `rollbackTTL`, both counted from the
+last start of the program, because the orphan clock and the rollback queue are in memory), the programs' logs for `panic`, `DATA RACE` and `fatal error`, and it writes
+RSS, threads and descriptors of the agents to `soak-samples.csv`. At the end, with the load stopped, it checks that nothing is left (PVs, directories on the nodes,
+`kept_volumes`, `orphan_dirs`), that the nodes are labelled, and that the descriptors did not grow by more than 50. The time of the load is counted by the test itself
+(a tick of more than a minute by the wall clock is a finding and is not counted); the result line says `load X of Y h`.
+
+`--context ""` is the cluster the program runs in (a ServiceAccount; the Buildbot worker). `--rsync-binary` takes a static rsync where there is no docker.
+`--pause-installed` pauses the installed agents of the chart for the run and restores them at its end; `--restore-installed-only` only restores them.
+
+**What it found (2026-12-15, trial runs of 12 and 15 minutes, then about 40 minutes of the 8 hour run):**
+- A cancelled move left its incoming directory, marked with the UID of the PV of that time. A later move to another node replaced the PV, and then a move to the first node
+  failed with `belongs to PV "incoming:..." not "incoming:..."` until `orphanTTL`. Fixed in `internal/agent/move.go` (the stale incoming directory is removed and made again),
+  with `TestStaleIncomingDirectoryOfACancelledMoveIsMadeAgain`, which fails on the old code.
+- Not a fault, now in the checks: the orphan clock is in memory, so an agent that restarts more often than `orphanTTL` never removes its orphans.
+- A move back to a node that still holds `<dir>.moved` of an older move is refused (`exists on node ... the rollback copy of an older move?`): 17 of 197 moves. The test allows it
+  as a documented refusal; it is a limit of the design, not a bug.
+
+**Run:** the 8 hour run of 2026-12-15 was started from a laptop, which slept after 40 minutes; the clock said 8 hours and the load had run for about 40 minutes (180 moves done, 461 pod verifications,
+18 kills, no finding). **A full 8 hour run has not been made.** The end checks (everything removed, `kept_volumes` 0) were never seen to pass on a full run. Not covered: the race detector
+(the programs are static binaries; `-race` stays in the unit tests), a kill of both agents of one move, a node restart, a loss of the network.

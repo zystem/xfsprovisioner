@@ -53,6 +53,28 @@ func (a *Agent) prepareIncoming(ctx context.Context, infos []volume.Info, pv *co
 	for _, i := range infos {
 		exists = exists || i.Name == name
 	}
+	// The incoming directory of an earlier move that was cancelled belongs to the PV as it was then. When a
+	// move to another node replaced the PV since, that directory is a stale partial copy: no PV can adopt it
+	// and it would refuse every later move to this node until orphanTTL. It is removed and made again.
+	for _, i := range infos {
+		if i.Name != name {
+			continue
+		}
+		if old, ok := volume.IncomingUID(i.PVUID); ok && old != string(pv.UID) {
+			if err := a.removeOrphan(ctx, i); err != nil {
+				return infos, err // may be a stale cache: no verdict, try again
+			}
+			a.log().Info("removed the stale incoming directory of a cancelled move", "volume", name, "oldPVUID", old)
+			kept := make([]volume.Info, 0, len(infos))
+			for _, j := range infos {
+				if j.Name != name {
+					kept = append(kept, j)
+				}
+			}
+			infos, exists = kept, false
+		}
+		break
+	}
 	if !exists && a.FSFree != nil {
 		if free := a.FSFree(); free < size {
 			return infos, a.moveFailed(ctx, pv, fmt.Errorf("not enough free space: the volume has a limit of %d bytes and the file system has %d free", size, free))

@@ -9,9 +9,11 @@ failure. Results are written as JUnit XML.
     tools/cluster_e2e.py --context admin@home --workers talos-worker-1,talos-worker-2,talos-worker-3
 """
 import argparse
+import datetime
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,10 +39,12 @@ def run(cmd, **kw):
 
 class Cluster:
     def __init__(self, ctx):
+        # An empty context is the cluster the program runs in (a Buildbot worker with a ServiceAccount).
         self.ctx = ctx
+        self.base = ["kubectl"] + (["--context", ctx] if ctx else [])
 
     def kc(self, *args, input=None, check=True):
-        r = run(["kubectl", "--context", self.ctx, *args], input=input, capture_output=True)
+        r = run([*self.base, *args], input=input, capture_output=True)
         if check and r.returncode != 0:
             raise RuntimeError(f"kubectl {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
         return r
@@ -66,13 +70,18 @@ class Cluster:
         raise AssertionError(f"timeout waiting for {what} (last: {last})")
 
 
-def build(outdir):
+def build(outdir, rsync=None):
+    """The binaries of the working tree. The static rsync is the one of the agent image, made by docker; where
+    there is no docker (a worker pod) `rsync` is the path of a static rsync that is already there."""
     env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64", "GOFLAGS": "-mod=mod"}
     for name in ("agent", "provisioner"):
         r = run(["go", "build", "-buildvcs=false", "-o", str(outdir / name), f"./cmd/{name}"],
                 cwd=ROOT, env=env, capture_output=True)
         if r.returncode != 0:
             sys.exit(f"build of {name} failed:\n{r.stderr}")
+    if rsync:
+        shutil.copyfile(rsync, outdir / "rsync")
+        return
     # The static rsync that the door runs is the one of the agent image.
     r = run(["docker", "build", "-q", "-f", "Dockerfile.agent", "-t", "xfsp-e2e-agent", "."], cwd=ROOT, capture_output=True)
     if r.returncode != 0:
@@ -88,7 +97,7 @@ def build(outdir):
 
 def pod(name, node=None, privileged=False, host_mount=False, command=None, extra=None, door=False):
     spec = {"restartPolicy": "Never", "serviceAccountName": "xfsp",
-            "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "3600"]}]}
+            "containers": [{"name": "c", "image": "busybox:1.36", "command": command or ["sleep", "172800"]}]}
     if node:
         spec["nodeName"] = node
     c = spec["containers"][0]
@@ -155,6 +164,7 @@ def main():
     ap.add_argument("--workers", required=True, help="comma separated node names, each with the logs volume")
     ap.add_argument("--results", default=str(ROOT / "results"))
     ap.add_argument("--only-pinned", action="store_true", help="run only the pinned-volume cases (about 12 minutes with the move cases); the full run takes about 25")
+    ap.add_argument("--only-rollback", action="store_true", help="run only the case that waits for rollbackTTL and orphanTTL after a real move (about 25 minutes)")
     ap.add_argument("--only-restart", action="store_true", help="run only the cases that kill an agent in the middle of a move (about 8 minutes)")
     a = ap.parse_args()
     nodes = a.workers.split(",")
@@ -163,7 +173,7 @@ def main():
     procs = []
     results = pathlib.Path(a.results)
     results.mkdir(parents=True, exist_ok=True)
-    state = {"only_pinned": a.only_pinned, "only_restart": a.only_restart, "procs": procs}
+    state = {"only_pinned": a.only_pinned, "only_restart": a.only_restart, "only_rollback": a.only_rollback, "procs": procs}
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
@@ -200,17 +210,19 @@ def setup(k, nodes, tmp, procs, rep):
          "subjects": [{"kind": "ServiceAccount", "name": "xfsp", "namespace": NS}]},
         {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": CLASS},
          "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "Immediate", "reclaimPolicy": "Delete",
-         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h"}},
         {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": PINNED},
          "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete",
-         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "maxFileAge": "1h"}},
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h"}},
     )
     for n in nodes:
         k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True, door=True))
     k.apply(pod("provisioner", node=nodes[0]))
-    for n in nodes:
-        k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/agent-{n}", "--timeout=120s")
-    k.kc("-n", NS, "wait", "--for=condition=Ready", "pod/provisioner", "--timeout=120s")
+    for pod_name in [f"agent-{n}" for n in nodes] + ["provisioner"]:
+        r = k.kc("-n", NS, "wait", "--for=condition=Ready", f"pod/{pod_name}", "--timeout=180s", check=False)
+        if r.returncode != 0:  # say why: the events of the pod are gone with the namespace
+            what = k.kc("-n", NS, "describe", "pod", pod_name, check=False).stdout[-2500:] + k.kc("-n", NS, "get", "pods", "-o", "wide", check=False).stdout
+            raise RuntimeError(f"pod {pod_name} is not Ready: {r.stderr.strip()}\n{what}")
     for n in nodes:
         k.kc("-n", NS, "exec", f"agent-{n}", "--", "mkdir", "-p", BASE)
         k.kc("-n", NS, "cp", "--", str(tmp / "agent"), f"agent-{n}:/tmp/agent")
@@ -220,16 +232,34 @@ def setup(k, nodes, tmp, procs, rep):
     k.kc("-n", NS, "exec", "provisioner", "--", "chmod", "+x", "/tmp/provisioner")
     for n in nodes:
         start_agent(k, n, tmp, procs)
-    procs.append(subprocess.Popen(
-        ["kubectl", "--context", k.ctx, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
+    start_provisioner(k, tmp, procs)
+
+
+def start_provisioner(k, tmp, procs, append=False):
+    p = subprocess.Popen(
+        [*k.base, "-n", NS, "exec", "provisioner", "--", "env", f"POD_NAMESPACE={NS}",
          "/tmp/provisioner", "--lease-name=xfsp-e2e", "--enable-move"], stdout=subprocess.DEVNULL,
-        stderr=open(tmp / "provisioner.log", "w"), text=True))
+        stderr=open(tmp / "provisioner.log", "a" if append else "w"), text=True)
+    p.node = "provisioner"
+    procs.append(p)
+    return p
+
+
+def kill_provisioner(k, procs):
+    """Like kill_agent: kill -9 of the pid that pidof gives, then wait for the kubectl exec that ran it."""
+    pids = k.kc("-n", NS, "exec", "provisioner", "--", "pidof", "provisioner", check=False).stdout.split()
+    if not pids:
+        raise AssertionError("no provisioner process")
+    k.kc("-n", NS, "exec", "provisioner", "--", "kill", "-9", *pids, check=False)
+    for p in procs:
+        if getattr(p, "node", None) == "provisioner" and p.poll() is None:
+            p.wait(timeout=30)
 
 
 def start_agent(k, n, tmp, procs):
     """The agent of node n, run from its pod. The log is appended to, so a restart keeps what came before."""
     p = subprocess.Popen(
-        ["kubectl", "--context", k.ctx, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
+        [*k.base, "-n", NS, "exec", f"agent-{n}", "--", "env", f"NODE_NAME={n}",
          "/tmp/agent", f"--storage-class={CLASS},{PINNED}", f"--expected-mountpoint={MOUNT}", "--interval=5s",
          "--min-free-percent=1", f"--door-addr=:{DOOR_PORT}", f"--door-service-account={NS}/xfsp",
          "--rsync=/tmp/rsync", "--door-temp-dir=/tmp/door", "--move-token-file=/t/token"],
@@ -285,6 +315,9 @@ def scenarios(k, nodes, rep, state):
         assert got
     rep.case("agents label the nodes ready", labels)
     if rep.failed:
+        return
+    if state.get("only_rollback"):
+        rollback_scenarios(k, nodes, rep, state)
         return
     if state.get("only_restart"):
         restart_scenarios(k, nodes, rep, state)
@@ -868,6 +901,79 @@ def restart_scenarios(k, nodes, rep, state):
             ("s-final", "source", "final", "the agent of the source node is killed after it renamed the directory"),
             ("t-final", "target", "final", "the agent of the target node is killed when the last pass begins")):
         rep.case(f"move: {what}; the move still ends with the whole data", lambda t=tag, v=victim, g=trigger: one(t, v, g))
+
+
+def rollback_scenarios(k, nodes, rep, state):
+    """The end of the rollback copy by time (SPEC 5.5 step 5, 6.5): a real move; the classes of the test have
+    rollbackTTL=10m and orphanTTL=10m (the agent wants the same parameters in every class it serves). The old directory (<dir>.moved) must stay for rollbackTTL after the move, then the
+    provisioner takes moved-from off the PV, then the old node counts the directory as an orphan and removes it
+    after orphanTTL. The test does not touch move-confirm."""
+    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+           "metadata": {"name": "rb", "namespace": NS, "annotations": {f"{GROUP}/size": "8Mi"}},
+           "spec": {"accessModes": ["ReadWriteOncePod"], "storageClassName": PINNED,
+                    "resources": {"requests": {"storage": "1Gi"}}}}
+    rb = {}
+    pv_ann = lambda key: k.get("pv", rb["pv"])["metadata"].get("annotations", {}).get(f"{GROUP}/{key}")
+    on_old = lambda: k.kc("-n", NS, "exec", f"agent-{rb['node']}", "--", "ls", BASE).stdout.split()
+    now = lambda: time.time()
+
+    def moved():
+        k.apply(pvc)
+        k.apply(app_pod("rb-1", "rb", ["sh", "-c", "echo kept > /d/f; sleep 600"]))
+        k.wait_for("rb-1 running", lambda: k.get("-n", NS, "pod", "rb-1")["status"].get("phase") == "Running", timeout=150)
+        rb["node"] = k.get("-n", NS, "pod", "rb-1")["spec"]["nodeName"]
+        rb["other"] = [n for n in nodes if n != rb["node"]][0]
+        rb["pv"] = k.get("-n", NS, "pvc", "rb")["spec"]["volumeName"]
+        rb["dir"] = k.get("pv", rb["pv"])["spec"]["local"]["path"].rsplit("/", 1)[1]
+        k.kc("-n", NS, "annotate", "pvc", "rb", f"{GROUP}/move-to={rb['other']}", "--overwrite")
+        k.wait_for("ready-to-stop", lambda: k.get("-n", NS, "pvc", "rb")["metadata"].get("annotations", {}).get(f"{GROUP}/move-state") == "ready-to-stop", timeout=120)
+        k.kc("-n", NS, "delete", "pod", "rb-1", "--wait=true", "--timeout=90s")
+        k.wait_for("done", lambda: k.get("-n", NS, "pvc", "rb")["metadata"].get("annotations", {}).get(f"{GROUP}/move-state") == "done", timeout=180)
+        at = pv_ann("moved-at")
+        assert at and pv_ann("moved-from"), (at, pv_ann("moved-from"))
+        rb["at"] = datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+        assert f"{rb['dir']}.moved" in on_old(), on_old()
+        print(f"      moved-at {at}; the test waits for rollbackTTL (10m) and then orphanTTL (10m)", flush=True)
+    rep.case("rollback: a real move on a class with rollbackTTL=10m", moved)
+
+    def kept_before_ttl():
+        # Well before the end of rollbackTTL: still held by the PV, nothing counted as an orphan.
+        k.wait_for("about 7 minutes after the move", lambda: now() - rb["at"] >= 420, timeout=500, every=10)
+        assert pv_ann("moved-from"), "moved-from went before rollbackTTL"
+        assert f"{rb['dir']}.moved" in on_old(), "the rollback copy went before rollbackTTL"
+        assert metric(metrics_of(k, rb["node"]), "xfsprovisioner_orphan_dirs") in (None, 0.0), "the copy is counted as an orphan while the PV holds it"
+    rep.case("rollback: before rollbackTTL the PV holds moved-from and the old directory is there", kept_before_ttl)
+
+    def moved_from_dropped():
+        k.wait_for("moved-from dropped by the provisioner", lambda: pv_ann("moved-from") is None, timeout=420, every=10)
+        late = now() - rb["at"]
+        assert 600 <= late < 600 + 150, f"moved-from was dropped {late:.0f} s after the move; rollbackTTL is 600 s"
+        assert pv_ann("moved-at") is None, "moved-at is left"
+        print(f"      moved-from dropped {late:.0f} s after the move", flush=True)
+        rb["dropped"] = now()
+        assert f"{rb['dir']}.moved" in on_old(), "the directory must stay until orphanTTL"
+    rep.case("rollback: the provisioner takes moved-from off after rollbackTTL, the directory stays", moved_from_dropped)
+
+    def orphan_counted_then_removed():
+        k.wait_for("the old node counts an orphan", lambda: metric(metrics_of(k, rb["node"]), "xfsprovisioner_orphan_dirs") == 1.0, timeout=120, every=5)
+        k.wait_for("about 8 minutes after moved-from went", lambda: now() - rb["dropped"] >= 480, timeout=500, every=10)
+        assert f"{rb['dir']}.moved" in on_old(), "the directory was removed before orphanTTL"
+        k.wait_for("the old directory removed", lambda: f"{rb['dir']}.moved" not in on_old(), timeout=420, every=10)
+        gone = now() - rb["dropped"]
+        assert 600 <= gone < 600 + 150, f"removed {gone:.0f} s after moved-from went; orphanTTL is 600 s"
+        print(f"      the old directory removed {gone:.0f} s after moved-from went", flush=True)
+        left = k.kc("-n", NS, "exec", f"agent-{rb['other']}", "--", "ls", BASE).stdout.split()
+        assert any(x.startswith("xfsp-e2e_rb_") for x in left), f"the data on the new node is gone: {left}"
+    rep.case("rollback: the old node removes the directory after orphanTTL; the data on the new node stays", orphan_counted_then_removed)
+
+    def whole():
+        k.apply(app_pod("rb-2", "rb", ["sh", "-c", "cat /d/f; sleep 600"]))
+        k.wait_for("rb-2 running", lambda: k.get("-n", NS, "pod", "rb-2")["status"].get("phase") == "Running", timeout=150)
+        assert k.get("-n", NS, "pod", "rb-2")["spec"]["nodeName"] == rb["other"]
+        assert k.wait_for("rb-2 output", lambda: k.kc("-n", NS, "logs", "rb-2").stdout.split()) == ["kept"]
+        k.kc("-n", NS, "delete", "pod", "rb-2", "--wait=true", "--timeout=90s")
+        k.kc("-n", NS, "delete", "pvc", "rb", "--wait=true", "--timeout=60s")
+    rep.case("rollback: the volume works on the new node after the old copy is gone", whole)
 
 
 def orphan_counted(k, nodes):
