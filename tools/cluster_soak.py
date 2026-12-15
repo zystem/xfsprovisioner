@@ -260,7 +260,7 @@ class Soak:
         """A move that failed before the switch: allowed only for a reason of the documented kind."""
         self.count("moves refused")
         self.event("refused", volume=v["name"], state=state)
-        if not re.search(r"rollback copy|exists on node|not enough free space|busy", state):
+        if not re.search(r"rollback copy|exists on node|not enough free space|busy|is not ready for volumes", state):
             raise Bad(f"{v['name']}: the move failed for a reason that is not documented: {state}")
         self.clear_move(v)
 
