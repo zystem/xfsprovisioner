@@ -4,6 +4,29 @@ Kind: how-to (for the user). Every release file is signed **keyless** with [cosi
 there is no signing key to steal; the signature says that the file was made by the workflow
 `release.yml` of this repository at the tag. Replace `0.2.0` with the version.
 
+## Build provenance, and the level that is claimed
+
+Every released file (both binaries, the chart archive) and both images have a signed build provenance made by GitHub artifact
+attestations (`actions/attest-build-provenance` in the same job that built them). **The level claimed is SLSA Build L2**: the build
+runs in a hosted service and the provenance is signed by that service, not by a step of this project. **Build L3 is not claimed**: it needs
+the build in a reusable workflow that the project's own steps cannot change, and that was not set up or checked.
+
+```bash
+gh attestation verify oci://ghcr.io/zystem/xfsprovisioner-agent:0.2.0 --repo zystem/xfsprovisioner
+echo "exit=$?"
+```
+
+```
+exit=0
+```
+
+It prints nothing when the check passes (run on 2026-12-16 on 0.2.0: no output, exit code 0) and a message and a non-zero exit code when it does not.
+For a file, `gh attestation verify <file> --repo zystem/xfsprovisioner`; with the bundle that comes with the release as
+`<file>.intoto.jsonl` and no call to GitHub's API for the attestation: `gh attestation verify <file> --repo zystem/xfsprovisioner --bundle <file>.intoto.jsonl`.
+From the next release the release job itself runs these commands (`tools/release_provenance.py`) on its own files and images and fails if one fails,
+and puts the bundles up as release assets. **Not run:** that step and the bundles, since no release has been made with them yet; the first release that has them
+is the test.
+
 ## The images
 
 ```bash

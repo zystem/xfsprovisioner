@@ -63,6 +63,9 @@ func DirName(namespace, pvc, pvUID string) (string, error) {
 	return namespace + "_" + pvc + "_" + u[:8], nil
 }
 
+// MaxSize is the largest size that is accepted anywhere: 1 PiB, more than any one XFS file system under a node-local volume.
+const MaxSize = 1 << 50
+
 // ParseSize reads a Kubernetes quantity ("500Mi", "2G", "1048576") and
 // returns bytes. Zero, negative and fractional-byte values are refused, and
 // so is a value above max (when max > 0).
@@ -76,7 +79,13 @@ func ParseSize(s string, max uint64) (uint64, error) {
 	}
 	v, ok := q.AsInt64()
 	if !ok {
-		return 0, fmt.Errorf("size %q is not a whole number of bytes", s)
+		return 0, fmt.Errorf("size %q is not a whole number of bytes, or is above %d bytes", s, uint64(MaxSize))
+	}
+	// The library keeps a number of 19 digits or more in another form, for which AsInt64 says no: "1E" was accepted and
+	// 1000000000000000000 was refused. One limit, far below that, makes the answer the same for every way of writing a size
+	// (found by FuzzParseSize).
+	if v > MaxSize {
+		return 0, fmt.Errorf("size %q is above %d bytes (1 PiB)", s, uint64(MaxSize))
 	}
 	if v < xfsquota.BlockSize {
 		return 0, fmt.Errorf("size %q is below one block (%d bytes)", s, xfsquota.BlockSize)
