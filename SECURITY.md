@@ -4,7 +4,7 @@ xfsprovisioner gives a pod a directory with a size limit on the node's disk. Its
 
 ## Reporting
 
-- Use GitHub's private vulnerability reporting of this repository (Security → Report a vulnerability).
+- Use GitHub's private vulnerability reporting of this repository (Security → Report a vulnerability): <https://github.com/zystem/xfsprovisioner/security/advisories/new>. This policy is also shown at <https://github.com/zystem/xfsprovisioner/security/policy>.
 - Do not put details of an unfixed problem into a public issue.
 - Say what you saw, on which commit or release, and how to see it again; a failing test is the best report.
 
@@ -17,11 +17,11 @@ xfsprovisioner gives a pod a directory with a size limit on the node's disk. Its
 
 ## What is supported
 
-See [docs/supported-versions.md](docs/supported-versions.md). The first release is 0.1.0 (2026-12-12); the latest is 0.2.0 (2026-12-14). In short: the latest release and the head of `main`; a fix is made there.
+See [docs/supported-versions.md](docs/supported-versions.md) (<https://github.com/zystem/xfsprovisioner/blob/main/docs/supported-versions.md>). The first release is 0.1.0 (2026-12-12); the latest is 0.2.0 (2026-12-14). In short: the latest release and the head of `main`; a fix is made there.
 
 ## What helps a reviewer
 
-- [docs/security.md](docs/security.md): what the user can and cannot expect, the threat model and the assurance case.
-- [docs/security-policies.md](docs/security-policies.md): secrets, dependencies, findings in the code.
+- [docs/security.md](docs/security.md) (<https://github.com/zystem/xfsprovisioner/blob/main/docs/security.md>): what the user can and cannot expect, the threat model and the assurance case.
+- [docs/security-policies.md](docs/security-policies.md) (<https://github.com/zystem/xfsprovisioner/blob/main/docs/security-policies.md>): secrets, dependencies, findings in the code.
 - Tests are the specification: [docs/testing.md](docs/testing.md).
 - How the project is run: [GOVERNANCE.md](GOVERNANCE.md).
