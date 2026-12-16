@@ -28,13 +28,17 @@ the two static binaries, the chart, the SBOM and the VEX document, every one sig
    the maintainer is in [verifying-releases.md](verifying-releases.md#the-tag).
 3. The workflow [../.github/workflows/release.yml](../.github/workflows/release.yml) runs the code checks,
    the document tests, every test on a loop XFS under the race detector with the coverage minimum, and
-   then `tools/release.py`, which:
+   then `tools/release.py` in two stages with the steps of the workflow that log in and run `docker push`
+   between them (the push is in the workflow so that the OpenSSF Scorecard check Packaging sees it). Together
+   they:
    - checks that the tag, `Chart.yaml` and `CHANGELOG.md` agree, and stops before it pushes anything when
      they do not;
    - builds the two static binaries (`go build -trimpath`) and their SHA-256, builds the two `FROM scratch`
      images (with `LICENSE`), packages the chart (with `LICENSE`), writes the SBOM (`tools/sbom.py`) and
      copies the VEX document (`vex/xfsprovisioner.openvex.json`);
-   - pushes the images and the chart with the token of the run (`packages: write` for that job only);
+   - pushes the images (the `docker push` steps of the workflow, after `--stage build`) and the chart
+     (`--stage finish`) with the token of the run (`packages: write` for that job only); `--stage finish`
+     reads the image digests from the registry's answer kept in the local image (`RepoDigests`);
    - signs the images, the chart and each file with cosign (keyless), and makes the GitHub release with the
      files and the `*.sigstore.json` bundles;
    - the next steps make build provenance attestations for the binaries, the chart and the images.
@@ -55,6 +59,10 @@ nothing. It stops with `CHANGELOG.md has no section '## 0.1.0' with text` until 
 `docker`, `helm` and Go. It prints `built ghcr.io/zystem/xfsprovisioner-agent:0.1.0`, the same for the
 provisioner, `packaged xfsprovisioner-0.1.0.tgz (... bytes, with LICENSE)`, `sbom: ... (56 packages)`, the
 list of files, and `--no-push: nothing was sent, nothing was signed`.
+
+`--stage build` and `--stage finish` are the two halves that the workflow runs; `--stage all` (the default)
+does both and logs in and pushes by itself, for a person. `--stage finish` stops with `... is missing: run
+--stage build first` when `build/` has no files.
 
 ## What was run
 

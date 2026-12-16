@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The release workflow pushes the two images with its own `docker push` steps (after `docker/login-action`), between the two stages of `tools/release.py` (`--stage build`, `--stage finish`; `--stage all` is the default and does both for a person). The release itself is the same: the same files, the same images, the same signatures. The push was inside the script, where the OpenSSF Scorecard check Packaging could not see it.
 - The Go image of both Dockerfiles is pinned by digest (`golang:1.27.5@sha256:...`, the multi-architecture index), as the other images are. `SECURITY.md` has full links to the private reporting page and to the documents it names.
 
 ### Fixed

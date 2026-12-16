@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a release and publishes it (docs/releasing.md, docs/verifying-releases.md).
 
-    python3 -I tools/release.py --version 0.1.0 [--no-push]
+    python3 -I tools/release.py --version 0.1.0 [--no-push] [--stage all|build|finish]
 
 The version must be the `version` and the `appVersion` of charts/xfsprovisioner/Chart.yaml, and CHANGELOG.md
 must have a section `## 0.1.0` (its text is the release notes). The files of the release go to build/dist:
@@ -14,6 +14,12 @@ images and the chart are pushed to ghcr.io, the images, the chart and every file
 bundles. The token comes from the environment variable GITHUB_TOKEN (it goes to docker and helm on their
 standard input, and to gh in its environment); the owner from GITHUB_REPOSITORY_OWNER. The digests are
 appended to the file named by GITHUB_OUTPUT, for the steps that make the provenance attestations.
+
+The release workflow runs the stages one by one, so that its own steps push the images with `docker push` (a
+publishing step that the OpenSSF Scorecard check Packaging can see): `--stage build` makes the files and the
+images and writes the image names to GITHUB_OUTPUT; the workflow logs in and pushes the images; `--stage finish`
+reads the digests of the pushed images, pushes the chart, signs and makes the GitHub release. `--stage all` (the
+default) does the three by itself, for a person.
 """
 import argparse
 import hashlib
@@ -40,6 +46,15 @@ def run(*cmd, stdin=None, env=None):
     return r.stdout + r.stderr
 
 
+def pushed_digest(repo, image):
+    """The digest the registry gave the image `image` when it was pushed, from the local image's RepoDigests."""
+    shown = run("docker", "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", "--", image)
+    m = re.search(rf"^{re.escape(repo)}@(sha256:[0-9a-f]{{64}})$", shown, re.M)
+    if not m:
+        sys.exit(f"{image} has no digest from {repo}: it was not pushed\n{shown}")
+    return m.group(1)
+
+
 def chart_field(name):
     m = re.search(rf'^{name}:\s*"?([^"\s#]+)"?', (CHART / "Chart.yaml").read_text(), re.M)
     if not m:
@@ -64,6 +79,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
     ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--stage", choices=("all", "build", "finish"), default="all")
     a = ap.parse_args()
     tag = a.version if a.version.startswith("v") else "v" + a.version
     version = tag[1:]
@@ -78,15 +94,31 @@ def main():
     charts = f"oci://{REGISTRY}/{owner}/charts"
 
     dist = ROOT / "build" / "dist"
+    package = dist / f"xfsprovisioner-{version}.tgz"
+    notes_file = ROOT / "build" / "release-notes.md"
+    signed = [dist / f"xfsprovisioner-{p}-linux-amd64" for p in PROGRAMS]
+    signed += [package, dist / "xfsprovisioner.spdx.json", dist / "xfsprovisioner.openvex.json"]
+    if a.stage != "finish":
+        build(a, version, owner, images, dist, package, notes, notes_file)
+        if a.no_push or a.stage == "build":
+            if a.no_push:
+                print("--no-push: nothing was sent, nothing was signed")
+            return
+    else:
+        for f in signed + [notes_file]:
+            if not f.exists():
+                sys.exit(f"{f} is missing: run --stage build first")
+    publish(a, tag, owner, images, charts, package, signed, notes_file)
+
+
+def build(a, version, owner, images, dist, package, notes, notes_file):
     shutil.rmtree(dist, ignore_errors=True)
     dist.mkdir(parents=True)
-    signed = []
     env = dict(os.environ, CGO_ENABLED="0", GOFLAGS="-mod=readonly", GOOS="linux", GOARCH="amd64")
     for p in PROGRAMS:
         exe = dist / f"xfsprovisioner-{p}-linux-amd64"
         run("go", "build", "-trimpath", "-buildvcs=false", "-o", exe, f"./cmd/{p}", env=env)
         (dist / f"{exe.name}.sha256").write_text(f"{sha256_of(exe)}  {exe.name}\n")
-        signed.append(exe)
         run("docker", "build", "--file", f"Dockerfile.{p}", "--tag", f"{images[p]}:{version}",
             "--label", f"org.opencontainers.image.source=https://github.com/{owner}/xfsprovisioner",
             "--label", f"org.opencontainers.image.version={version}",
@@ -98,31 +130,32 @@ def main():
     shutil.copytree(CHART, src / "xfsprovisioner")
     shutil.copy(ROOT / "LICENSE", src / "xfsprovisioner" / "LICENSE")
     run("helm", "package", src / "xfsprovisioner", "--destination", dist)
-    package = dist / f"xfsprovisioner-{version}.tgz"
     assert package.exists(), package
     print(f"packaged {package.name} ({package.stat().st_size} bytes, with LICENSE)")
     sbom.main_for(version, dist / "xfsprovisioner.spdx.json")
     shutil.copy(ROOT / "vex" / "xfsprovisioner.openvex.json", dist / "xfsprovisioner.openvex.json")
-    notes_file = ROOT / "build" / "release-notes.md"
     notes_file.write_text(notes)
-    signed += [package, dist / "xfsprovisioner.spdx.json", dist / "xfsprovisioner.openvex.json"]
     print("files:", ", ".join(sorted(p.name for p in dist.iterdir())))
-    if a.no_push:
-        print("--no-push: nothing was sent, nothing was signed")
-        return
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as fh:
+            fh.write(f"agent_image={images['agent']}:{version}\nprovisioner_image={images['provisioner']}:{version}\n")
 
+
+def publish(a, tag, owner, images, charts, package, signed, notes_file):
+    version = tag[1:]
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         sys.exit("GITHUB_TOKEN is not set")
     actor = os.environ.get("GITHUB_ACTOR", owner)
-    run("docker", "login", REGISTRY, "--username", actor, "--password-stdin", stdin=token)
+    dist = package.parent
     digests = {}
+    if a.stage == "all":
+        run("docker", "login", REGISTRY, "--username", actor, "--password-stdin", stdin=token)
+        for p in PROGRAMS:
+            run("docker", "push", f"{images[p]}:{version}")
     for p in PROGRAMS:
-        pushed = run("docker", "push", f"{images[p]}:{version}")
-        m = re.search(r"digest: (sha256:[0-9a-f]{64})", pushed)
-        if not m:
-            sys.exit("docker push printed no digest:\n" + pushed)
-        digests[p] = m.group(1)
+        digests[p] = pushed_digest(images[p], f"{images[p]}:{version}")
         print(f"pushed {images[p]}:{version} {digests[p]}")
     run("helm", "registry", "login", REGISTRY, "--username", actor, "--password-stdin", stdin=token)
     pushed = run("helm", "push", package, charts)
