@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The Go image of both Dockerfiles is pinned by digest (`golang:1.27.5@sha256:...`, the multi-architecture index), as the other images are. `SECURITY.md` has full links to the private reporting page and to the documents it names.
+
 ### Fixed
 
 - A size was accepted or refused by the way it was written: `1E` (1 exabyte) was accepted, and `1000000000000000000`, the same number, was refused (the Kubernetes quantity library keeps numbers of 19 digits or more in another form). A size above 1 PiB is now refused in every notation. Found by the new fuzz target `FuzzParseSize`.
@@ -11,6 +15,7 @@
 
 ### Added
 
+- CodeQL (`codeql.yml`: every pull request, every push to main, every week): the SAST tool that OpenSSF Scorecard looks for. Dependabot also watches the Dockerfiles.
 - Fuzz targets for the parsers of input that the program does not control: the size of a PVC annotation and of a StorageClass parameter, the StorageClass parameters, `moved-from`, the journal of a move (an annotation that the owner of the PVC can write), `/proc/self/mountinfo`, and the path that goes into the configuration of the door's rsync (`internal/*/fuzz_test.go`, run by `tools/fuzz.py`; the workflow `fuzz` runs 30 seconds for each target on every pull request and 30 minutes every week).
 - Workflows: `govulncheck` (every pull request, every push to main, every day) and `scorecard` (OpenSSF Scorecard, results published and sent to code scanning). The release job now runs `gh attestation verify` on its own files and images and puts the bundles up as `<file>.intoto.jsonl` (`tools/release_provenance.py`); the claimed level is SLSA Build L2.
 - `tools/cluster_soak.py`: a soak test with chaos on a real cluster (volumes created, moved, cancelled and deleted in parallel for hours while the programs are killed at random; data checked after each move; time rules and leaks checked; see `docs/testing.md`). It is meant to run from Buildbot or GitHub, not from a laptop. `tools/cluster_e2e.py` can run in the cluster (`--context ""`) and without docker.
