@@ -2,7 +2,7 @@ apiVersion: v2
 name: xfsprovisioner
 description: Node-local volumes with XFS project quotas for Kubernetes on Talos Linux.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.2.1
+appVersion: "0.2.1"
 kubeVersion: ">=1.30.0-0"
 keywords: [storage, xfs, quota, local, talos]

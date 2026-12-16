@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-17
+
 ### Changed
 
 - The release workflow pushes the two images with its own `docker push` steps (after `docker/login-action`), between the two stages of `tools/release.py` (`--stage build`, `--stage finish`; `--stage all` is the default and does both for a person). The release itself is the same: the same files, the same images, the same signatures. The push was inside the script, where the OpenSSF Scorecard check Packaging could not see it.
