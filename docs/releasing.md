@@ -81,5 +81,14 @@ good signature). The workflow `release` passed on the first run; the release has
 packages were public at once. The checks of [verifying-releases.md](verifying-releases.md) were run on the
 released files and passed. Before the tag: `tools/release.py --version 0.2.0 --no-push`, `code_checks.py`
 4 of 4, doc tests 10 of 10, no open Dependabot alert.
+**2026-12-17, the release 0.2.1** (tag `v0.2.1` on `6c73ed8`, signed with the same key; `git tag -v` with the
+allowed signers: good signature). The first release with the `docker push` steps in the workflow (between
+`tools/release.py --stage build` and `--stage finish`). The workflow `release` passed on the first run, from
+2026-12-16 23:39 UTC for 11 min 24 s; the release has 15 assets, among them the three `.intoto.jsonl` bundles; the
+three packages were public at once (an anonymous `helm pull` worked). The checks of
+[verifying-releases.md](verifying-releases.md) were run and passed, except those it lists as not run.
+Before the tag: no open Dependabot alert and no advisory, `code_checks.py` 4 of 4, doc tests 10 of 10,
+`tools/release.py --version 0.2.1 --no-push`. **Not run yet:** the OpenSSF Scorecard checks Packaging and
+Signed-Releases on this release (the next run of `scorecard.yml`).
 **Not run:** a release that names a vulnerability with a CVE (0.2.0 names GO-2026-7038, which has no CVE
 alias in the VEX document).
