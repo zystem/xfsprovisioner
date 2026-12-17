@@ -96,8 +96,17 @@ and compare `sha256sum`.
 - `git tag -v v0.2.1` with the allowed signers above: `Good "git" signature ... ED25519`.
 - `helm pull oci://ghcr.io/zystem/charts/xfsprovisioner --version 0.2.1` with no login: passed.
 
-**Not run on 0.2.1:** `cosign verify-blob` of the SBOM and the VEX document, a build again from the tag, the
-install of the released chart and images in a cluster, and a check with no `gh` login at all.
+Later the same day (2026-12-17), on the files of the release downloaded with `gh release download`:
+
+- `cosign verify-blob` of the SBOM and the VEX document, with their `.sigstore.json` bundles and the identity of
+  `release.yml` at `refs/tags/v0.2.1`: `Verified OK` each.
+- A build again from the tag `v0.2.1` (a clean checkout, Go 1.27.5, `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
+  -trimpath -buildvcs=false`): the same SHA-256 as the released file for both programs (agent `0388789a...`,
+  provisioner `04bc44a0...`).
+- `gh attestation verify --bundle <file>.intoto.jsonl` for both binaries and the chart `.tgz` with no `gh` login (an empty
+  `GH_CONFIG_DIR`, no `GH_TOKEN` or `GITHUB_TOKEN`): exit code 0 each.
+
+**Not run on 0.2.1:** the install of the released chart and images in a cluster.
 
 **2026-12-14, on the release 0.2.0**, from a machine with no login to ghcr (`gh` was logged in, which
 `gh attestation verify` needs; the release files were downloaded with `gh release download`):
