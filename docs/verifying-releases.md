@@ -85,6 +85,20 @@ and compare `sha256sum`.
 
 ## What was run
 
+**2026-12-17, on the release 0.2.1**, from a machine with no login to ghcr (`gh` was logged in):
+
+- `cosign verify` of the two images and of the chart: passed for each, with the identity of `release.yml`
+  at `refs/tags/v0.2.1`.
+- `cosign verify-blob` of both binaries and the chart `.tgz`: `Verified OK` each; `sha256sum --check` of both
+  binaries: OK.
+- `gh attestation verify` of both images: exit code 0. `gh attestation verify --bundle <file>.intoto.jsonl`
+  of both binaries and the chart `.tgz`, with the bundle downloaded from the release: exit code 0 each.
+- `git tag -v v0.2.1` with the allowed signers above: `Good "git" signature ... ED25519`.
+- `helm pull oci://ghcr.io/zystem/charts/xfsprovisioner --version 0.2.1` with no login: passed.
+
+**Not run on 0.2.1:** `cosign verify-blob` of the SBOM and the VEX document, a build again from the tag, the
+install of the released chart and images in a cluster, and a check with no `gh` login at all.
+
 **2026-12-14, on the release 0.2.0**, from a machine with no login to ghcr (`gh` was logged in, which
 `gh attestation verify` needs; the release files were downloaded with `gh release download`):
 
