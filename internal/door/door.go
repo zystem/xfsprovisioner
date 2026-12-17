@@ -103,7 +103,7 @@ func orDefault(d, def time.Duration) time.Duration {
 
 // Serve accepts connections on ln until ctx ends. It returns when ln is closed.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	go func() { <-ctx.Done(); ln.Close() }()
+	go func() { <-ctx.Done(); _ = ln.Close() }()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -122,9 +122,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 const maxTokenLine = 16 << 10
 
 func (s *Server) handle(ctx context.Context, c net.Conn) {
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	log := s.log().With("remote", c.RemoteAddr().String())
-	c.SetDeadline(time.Now().Add(orDefault(s.Handshake, 10*time.Second)))
+	_ = c.SetDeadline(time.Now().Add(orDefault(s.Handshake, 10*time.Second)))
 	br := bufio.NewReaderSize(c, maxTokenLine+1)
 	line, err := br.ReadSlice('\n')
 	if err != nil {
@@ -152,7 +152,7 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	}
 	if !s.claim(sess.Path) {
 		log.Warn("door: a session is running on this directory", "path", sess.Path, "node", id.Node)
-		c.Write([]byte("BUSY\n"))
+		_, _ = c.Write([]byte("BUSY\n"))
 		return
 	}
 	defer s.release(sess.Path)
@@ -162,16 +162,16 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 		refuse(c)
 		return
 	}
-	defer os.Remove(conf)
+	defer func() { _ = os.Remove(conf) }()
 	log.Info("door: session", "node", id.Node, "pod", id.Pod, "path", sess.Path)
 	if _, err := c.Write([]byte("OK\n")); err != nil {
 		return
 	}
-	c.SetDeadline(time.Time{})
+	_ = c.SetDeadline(time.Time{})
 	s.run(ctx, log, c, br, conf)
 }
 
-func refuse(c net.Conn) { c.Write([]byte("REFUSED\n")) }
+func refuse(c net.Conn) { _, _ = c.Write([]byte("REFUSED\n")) }
 
 func (s *Server) claim(p string) bool {
 	s.mu.Lock()
@@ -198,7 +198,7 @@ func (s *Server) release(p string) {
 func (s *Server) run(ctx context.Context, log *slog.Logger, c net.Conn, br *bufio.Reader, conf string) {
 	rctx, cancel := context.WithTimeout(ctx, orDefault(s.MaxSession, 24*time.Hour))
 	defer cancel()
-	cmd := exec.CommandContext(rctx, s.RsyncPath, "--server", "--daemon", "--config="+conf, ".")
+	cmd := exec.CommandContext(rctx, s.RsyncPath, "--server", "--daemon", "--config="+conf, ".") //nolint:gosec // G204: the path of rsync is the agent's own flag, the arguments are fixed
 	cmd.Stdout = c
 	cmd.Stderr = logWriter{log}
 	in, err := cmd.StdinPipe()
@@ -214,8 +214,8 @@ func (s *Server) run(ctx context.Context, log *slog.Logger, c net.Conn, br *bufi
 	}
 	gone := make(chan struct{})
 	go func() {
-		io.Copy(in, br) // ends when the sender hangs up
-		in.Close()
+		_, _ = io.Copy(in, br) // ends when the sender hangs up
+		_ = in.Close()
 		close(gone)
 	}()
 	go func() {
@@ -279,9 +279,12 @@ func (s *Server) writeConfig(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	if _, err := f.WriteString(ModuleConfig(path)); err != nil {
-		os.Remove(f.Name())
+	_, err = f.WriteString(ModuleConfig(path))
+	if cerr := f.Close(); err == nil {
+		err = cerr // the file was written: a failed close can lose data
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
 		return "", err
 	}
 	return f.Name(), nil
@@ -334,12 +337,12 @@ func Dial(ctx context.Context, cfg DialConfig) (net.Conn, *bufio.Reader, error) 
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: orDefault(cfg.Timeout, 10*time.Second)}, Config: &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		// The certificate is self-signed: the pin replaces the chain.
-		InsecureSkipVerify: true,
-		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			if len(raw) == 0 {
+		InsecureSkipVerify: true, //nolint:gosec // G402: the chain is not checked on purpose; VerifyConnection below checks the pin of the one certificate, and it runs on resumed sessions too
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
 				return errors.New("the door sent no certificate")
 			}
-			sum := sha256.Sum256(raw[0])
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
 			if hex.EncodeToString(sum[:]) != pin {
 				return errors.New("the certificate of the door is not the pinned one")
 			}
@@ -350,26 +353,26 @@ func Dial(ctx context.Context, cfg DialConfig) (net.Conn, *bufio.Reader, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	conn.SetDeadline(time.Now().Add(orDefault(cfg.Timeout, 10*time.Second)))
+	_ = conn.SetDeadline(time.Now().Add(orDefault(cfg.Timeout, 10*time.Second)))
 	if strings.ContainsAny(cfg.Volume, " \r\n\t") {
-		conn.Close()
+		_ = conn.Close()
 		return nil, nil, errors.New("the volume name has a space or a line break")
 	}
 	if _, err := fmt.Fprintf(conn, "%s %s\n", strings.TrimSpace(string(tok)), cfg.Volume); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, nil, err
 	}
 	br := bufio.NewReader(conn)
 	line, err := br.ReadString('\n')
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, nil, fmt.Errorf("the door gave no answer: %w", err)
 	}
 	if a := strings.TrimSpace(line); a != "OK" {
-		conn.Close()
+		_ = conn.Close()
 		return nil, nil, fmt.Errorf("the door answered %q", a)
 	}
-	conn.SetDeadline(time.Time{})
+	_ = conn.SetDeadline(time.Time{})
 	return conn, br, nil
 }
 
@@ -381,11 +384,11 @@ func Rsh(ctx context.Context, cfg DialConfig, stdin io.Reader, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	go func() {
-		io.Copy(conn, stdin)
+		_, _ = io.Copy(conn, stdin)
 		if tc, ok := conn.(interface{ CloseWrite() error }); ok {
-			tc.CloseWrite()
+			_ = tc.CloseWrite()
 		}
 	}()
 	_, err = io.Copy(stdout, br)
@@ -396,7 +399,7 @@ func Rsh(ctx context.Context, cfg DialConfig, stdin io.Reader, stdout io.Writer)
 const (
 	EnvAddr      = "XFSP_DOOR_ADDR"
 	EnvPin       = "XFSP_DOOR_PIN"
-	EnvTokenFile = "XFSP_DOOR_TOKEN_FILE"
+	EnvTokenFile = "XFSP_DOOR_TOKEN_FILE" //nolint:gosec // G101: the name of an environment variable, not a credential
 	EnvVolume    = "XFSP_DOOR_VOLUME"
 )
 

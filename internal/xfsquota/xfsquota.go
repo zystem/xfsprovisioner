@@ -86,14 +86,14 @@ type Usage struct {
 }
 
 func openDir(path string) (*os.File, error) {
-	return os.OpenFile(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return os.OpenFile(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0) //nolint:gosec // G304: the path is a volume directory of the program; it is opened O_DIRECTORY|O_NOFOLLOW
 }
 
 // ProjectOfFile returns the project ID and the PROJINHERIT flag of an open
 // file or directory.
 func ProjectOfFile(f *os.File) (projid uint32, inherit bool, err error) {
 	var a fsxattr
-	if err := ioctl(f.Fd(), fsIocFsgetxattr, unsafe.Pointer(&a)); err != nil {
+	if err := ioctl(f.Fd(), fsIocFsgetxattr, unsafe.Pointer(&a)); err != nil { //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 		return 0, false, fmt.Errorf("FS_IOC_FSGETXATTR %s: %w", f.Name(), err)
 	}
 	return a.Projid, a.Xflags&XflagProjinherit != 0, nil
@@ -105,7 +105,7 @@ func Project(path string) (projid uint32, inherit bool, err error) {
 	if err != nil {
 		return 0, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return ProjectOfFile(f)
 }
 
@@ -113,7 +113,7 @@ func Project(path string) (projid uint32, inherit bool, err error) {
 // It does nothing when both already match. Other flags are kept.
 func SetProjectOfFile(f *os.File, projid uint32) error {
 	var a fsxattr
-	if err := ioctl(f.Fd(), fsIocFsgetxattr, unsafe.Pointer(&a)); err != nil {
+	if err := ioctl(f.Fd(), fsIocFsgetxattr, unsafe.Pointer(&a)); err != nil { //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 		return fmt.Errorf("FS_IOC_FSGETXATTR %s: %w", f.Name(), err)
 	}
 	if a.Projid == projid && a.Xflags&XflagProjinherit != 0 {
@@ -121,7 +121,7 @@ func SetProjectOfFile(f *os.File, projid uint32) error {
 	}
 	a.Projid = projid
 	a.Xflags |= XflagProjinherit
-	if err := ioctl(f.Fd(), fsIocFssetxattr, unsafe.Pointer(&a)); err != nil {
+	if err := ioctl(f.Fd(), fsIocFssetxattr, unsafe.Pointer(&a)); err != nil { //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 		return fmt.Errorf("FS_IOC_FSSETXATTR %s: %w", f.Name(), err)
 	}
 	return nil
@@ -133,7 +133,7 @@ func SetProject(path string, projid uint32) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return SetProjectOfFile(f, projid)
 }
 
@@ -150,7 +150,7 @@ func quotactl(cmd uintptr, dev string, id uint32, addr unsafe.Pointer) error {
 	if err != nil {
 		return err
 	}
-	_, _, e := unix.Syscall6(unix.SYS_QUOTACTL, cmd<<8|xqmPrjquota, uintptr(unsafe.Pointer(p)), uintptr(id), uintptr(addr), 0, 0)
+	_, _, e := unix.Syscall6(unix.SYS_QUOTACTL, cmd<<8|xqmPrjquota, uintptr(unsafe.Pointer(p)), uintptr(id), uintptr(addr), 0, 0) //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 	if e != 0 {
 		return e
 	}
@@ -170,7 +170,7 @@ func SetLimit(dev string, projid uint32, bytes uint64) error {
 		BlkHard:   bytes / BlockSize,
 		BlkSoft:   bytes / BlockSize,
 	}
-	if err := quotactl(qXsetqlim, dev, projid, unsafe.Pointer(&q)); err != nil {
+	if err := quotactl(qXsetqlim, dev, projid, unsafe.Pointer(&q)); err != nil { //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 		return fmt.Errorf("Q_XSETQLIM %s project %d: %w", dev, projid, err)
 	}
 	return nil
@@ -179,7 +179,7 @@ func SetLimit(dev string, projid uint32, bytes uint64) error {
 // GetUsage reads the limits and the usage of a project.
 func GetUsage(dev string, projid uint32) (Usage, error) {
 	var q diskQuota
-	if err := quotactl(qXgetquota, dev, projid, unsafe.Pointer(&q)); err != nil {
+	if err := quotactl(qXgetquota, dev, projid, unsafe.Pointer(&q)); err != nil { //nolint:gosec // G103: the argument of the ioctl/quotactl system call: the kernel reads and writes this struct, there is no other way to call it
 		return Usage{}, fmt.Errorf("Q_XGETQUOTA %s project %d: %w", dev, projid, err)
 	}
 	return Usage{

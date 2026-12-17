@@ -19,26 +19,26 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("XFSP_DOOR_HELPER") {
 	case "echo":
-		os.Stdout.WriteString("ARGS " + strings.Join(os.Args[1:], " ") + "\n")
+		_, _ = os.Stdout.WriteString("ARGS " + strings.Join(os.Args[1:], " ") + "\n")
 		for _, a := range os.Args[1:] {
 			if c, ok := strings.CutPrefix(a, "--config="); ok {
-				b, _ := os.ReadFile(c)
-				os.Stdout.WriteString("CONF " + strings.ReplaceAll(string(b), "\n", "|") + "\n")
+				b, _ := os.ReadFile(c) //nolint:gosec // G304: the test reads a file that it made in its own temporary directory
+				_, _ = os.Stdout.WriteString("CONF " + strings.ReplaceAll(string(b), "\n", "|") + "\n")
 			}
 		}
-		io.Copy(os.Stdout, os.Stdin)
+		_, _ = io.Copy(os.Stdout, os.Stdin)
 		os.Exit(0)
 	case "push":
 		// What Push passes to rsync: print the arguments and the door variables, then fail when asked.
-		os.Stdout.WriteString("ARGS " + strings.Join(os.Args[1:], "\x1f") + "\n")
-		os.Stdout.WriteString("ENV " + os.Getenv(EnvAddr) + " " + os.Getenv(EnvPin) + " " + os.Getenv(EnvTokenFile) + " " + os.Getenv(EnvVolume) + "\n")
+		_, _ = os.Stdout.WriteString("ARGS " + strings.Join(os.Args[1:], "\x1f") + "\n")
+		_, _ = os.Stdout.WriteString("ENV " + os.Getenv(EnvAddr) + " " + os.Getenv(EnvPin) + " " + os.Getenv(EnvTokenFile) + " " + os.Getenv(EnvVolume) + "\n")
 		if os.Getenv("XFSP_PUSH_FAIL") != "" {
-			os.Stderr.WriteString("agent rsh: the door answered \"BUSY\"\n")
+			_, _ = os.Stderr.WriteString("agent rsh: the door answered \"BUSY\"\n")
 			os.Exit(5)
 		}
 		os.Exit(0)
 	case "stubborn":
-		io.Copy(io.Discard, os.Stdin)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
@@ -77,7 +77,7 @@ func start(t *testing.T, mode string, srv *Server) *rig {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { srv.Serve(ctx, ln); close(done) }()
+	go func() { _ = srv.Serve(ctx, ln); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	tok := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tok, []byte("a-token\n"), 0o600); err != nil {
@@ -101,7 +101,7 @@ func TestSessionBridgesTheConnectionToRsync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	rd := bufio.NewReader(br)
 	args, _ := rd.ReadString('\n')
 	if !strings.HasPrefix(args, "ARGS --server --daemon --config=") || !strings.HasSuffix(args, " .\n") {
@@ -114,14 +114,14 @@ func TestSessionBridgesTheConnectionToRsync(t *testing.T) {
 		}
 	}
 	io := func(s string) string {
-		conn.Write([]byte(s))
+		_, _ = conn.Write([]byte(s))
 		got, _ := rd.ReadString('\n')
 		return got
 	}
 	if got := io("hello\n"); got != "hello\n" {
 		t.Fatalf("echo: %q", got)
 	}
-	conn.Close()
+	_ = conn.Close()
 	// The configuration file is removed when the session ends.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -164,7 +164,7 @@ func TestRefusals(t *testing.T) {
 			}
 			conn, _, err := Dial(context.Background(), cfg)
 			if err == nil {
-				conn.Close()
+				_ = conn.Close()
 				t.Fatal("the door let the sender in")
 			}
 			if !strings.Contains(err.Error(), tc.want) {
@@ -193,14 +193,14 @@ func TestOneSessionForEachDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a session on another directory: %v", err)
 	}
-	c2.Close()
-	c1.Close()
+	_ = c2.Close()
+	_ = c1.Close()
 	which.Store(a)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		c, _, err := Dial(context.Background(), r.cfg())
 		if err == nil {
-			c.Close()
+			_ = c.Close()
 			return
 		}
 		if time.Now().After(deadline) {
@@ -217,12 +217,12 @@ func TestRsyncThatIgnoresTheEndIsKilled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn.Close()
+	_ = conn.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		c, _, err := Dial(context.Background(), r.cfg())
 		if err == nil {
-			c.Close()
+			_ = c.Close()
 			return // the module was released, so the child was killed
 		}
 		if time.Now().After(deadline) {
@@ -239,8 +239,8 @@ func TestSessionHasATimeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the session was not ended by the limit: %v", err)
 	}
@@ -253,8 +253,8 @@ func TestRshCopiesBothWays(t *testing.T) {
 	var out strings.Builder
 	done := make(chan error, 1)
 	go func() { done <- Rsh(context.Background(), r.cfg(), pr, &out) }()
-	pw.Write([]byte("one\ntwo\n"))
-	pw.Close() // rsync closes its input at the end: the door must see it and the child must end
+	_, _ = pw.Write([]byte("one\ntwo\n"))
+	_ = pw.Close() // rsync closes its input at the end: the door must see it and the child must end
 	select {
 	case err := <-done:
 		if err != nil {
@@ -321,7 +321,7 @@ func TestTheVolumeReachesThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Close()
+	_ = c.Close()
 	req := <-got
 	if req.Volume != "pvc-abc" || req.Node != "n1" || req.ServiceAccount != "ns/sa" {
 		t.Fatalf("the policy got %+v", req)

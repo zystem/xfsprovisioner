@@ -125,8 +125,10 @@ func TestRunDrivesAMoveFromPVCAndPVEvents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	synced := make(chan struct{})
-	go Run(ctx, RunConfig{Client: cs, Log: quiet(), LeaseNamespace: "kube-system", LeaseName: "xfsprovisioner-move",
-		Workers: 2, EnableMove: true, Synced: func() { close(synced) }})
+	go func() {
+		_ = Run(ctx, RunConfig{Client: cs, Log: quiet(), LeaseNamespace: "kube-system", LeaseName: "xfsprovisioner-move",
+			Workers: 2, EnableMove: true, Synced: func() { close(synced) }})
+	}()
 	select {
 	case <-synced:
 	case <-time.After(20 * time.Second):

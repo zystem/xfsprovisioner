@@ -76,7 +76,7 @@ func TestRemoveProbeLeftoversRemovesEveryProbeDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	removeProbeLeftovers(r)
 	left, _ := os.ReadDir(dir)
 	if len(left) != 1 || left[0].Name() != "volume-a" {

@@ -127,7 +127,7 @@ func TestServeAnswersAndStopsWithTheContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 	done := make(chan error, 1)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() { done <- Serve(ctx, addr, Handler(prometheus.NewRegistry(), nil), log) }()
@@ -141,7 +141,7 @@ func TestServeAnswersAndStopsWithTheContext(t *testing.T) {
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("healthz: %v %v", resp, err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	cancel()
 	select {
 	case err := <-done:

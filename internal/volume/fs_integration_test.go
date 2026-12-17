@@ -66,8 +66,8 @@ func setup(t *testing.T) *env {
 				_ = xfsquota.SetLimit(dev, i.Project, 0)
 			}
 		}
-		st.Close()
-		os.RemoveAll(base)
+		_ = st.Close()
+		_ = os.RemoveAll(base) //nolint:gosec // G703: base is the test's own temporary directory
 	})
 	return &env{base: base, dev: dev, st: st}
 }
@@ -79,11 +79,11 @@ func spec(name, uid string, size uint64) volume.Spec {
 // write writes n bytes in 64 KiB pieces and returns how many were written
 // and the error that stopped it.
 func write(path string, n int) (int, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // G304: the test reads a file that it made in its own temporary directory
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	buf := make([]byte, 64<<10)
 	total := 0
 	for total < n {
@@ -167,11 +167,11 @@ func TestRaiseAndLowerLimit(t *testing.T) {
 	if _, err := write(p, 1*mib); !xfsquota.IsNoSpace(err) {
 		t.Errorf("write over a lowered limit: %v, want ENOSPC", err)
 	}
-	f, err := os.Open(p)
+	f, err := os.Open(p) //nolint:gosec // G304: the test reads a file that it made in its own temporary directory
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if n, err := io.Copy(io.Discard, f); err != nil || n < 8*mib {
 		t.Errorf("read %d bytes, %v", n, err)
 	}
@@ -233,7 +233,7 @@ func TestScanRebuildsTableAndMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st2.Close()
+	defer func() { _ = st2.Close() }()
 	infos, err := st2.Scan()
 	if err != nil || len(infos) != 3 {
 		t.Fatalf("scan: %v %v", infos, err)
@@ -306,7 +306,7 @@ func TestStatfsShowsTheQuota(t *testing.T) {
 	if err := unix.Statfs(filepath.Join(e.base, name), &sf); err != nil {
 		t.Fatal(err)
 	}
-	if got := sf.Blocks * uint64(sf.Bsize); got != 30*mib {
+	if got := sf.Blocks * uint64(sf.Bsize); got != 30*mib { //nolint:gosec // G115: the block size of a test file system is positive
 		t.Errorf("statfs size %d, want %d", got, 30*mib)
 	}
 }
@@ -394,7 +394,7 @@ func TestRemoveDeletesFilesAndLiftsTheLimit(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("directory is still there: %v", err)
 	}
-	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" {
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" { //nolint:gosec // G304: the test reads a file that it made in its own temporary directory
 		t.Errorf("the target of a link was touched: %q %v", b, err)
 	}
 	u, err := xfsquota.GetUsage(e.dev, res.Project)
@@ -496,7 +496,7 @@ func TestPruneOlderRemovesOnlyOldFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "sub", "new.log")); err != nil {
 		t.Errorf("a new file was removed: %v", err)
 	}
-	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" {
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" { //nolint:gosec // G304: the test reads a file that it made in its own temporary directory
 		t.Errorf("the target of a link was touched: %q %v", b, err)
 	}
 	if _, err := os.Stat(dir); err != nil {

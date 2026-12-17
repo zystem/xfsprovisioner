@@ -1,0 +1,29 @@
+# golangci-lint v2 (tools/code_checks.py pins the version). An explicit list: nothing is on or off by default.
+# A finding is mended in the code. No linter is dropped and no limit raised to get green; a `//nolint` needs its reason next to it.
+version: "2"
+run:
+  timeout: 10m
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - ineffassign
+    - errcheck
+    - gocyclo
+    - misspell
+    - unused
+    - gosec
+  settings:
+    gocyclo:
+      min-complexity: 15
+issues:
+  # The baseline of gocyclo: 21 functions (12 in the code, 9 in the tests, listed in docs/gocyclo-baseline.md) were over 15 when this file was made
+  # (2026-12-17); every other linter was mended. They are checked as soon as their lines change. The baseline is made smaller with each refactoring and
+  # removed when no function is left on the list. It is not a way to raise the limit.
+  new-from-rev: de555584cf4b0824833ef5a134cbf59697b54284
+  max-issues-per-linter: 0   # show every finding: the default hides all but 50 of a linter
+  max-same-issues: 0
+formatters:
+  enable:
+    - gofmt

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -138,7 +139,7 @@ func Self() ([]Mount, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return Parse(f)
 }
 
@@ -173,6 +174,9 @@ func BlockDevice(m Mount, dir string) (string, error) {
 	var st unix.Stat_t
 	if err := unix.Stat(node, &st); err == nil && st.Mode&unix.S_IFMT == unix.S_IFBLK && uint64(st.Rdev) == want {
 		return node, nil
+	}
+	if want > math.MaxInt {
+		return "", fmt.Errorf("device number %d of %s is too big for mknod", want, m.Dev())
 	}
 	_ = os.Remove(node)
 	if err := unix.Mknod(node, unix.S_IFBLK|0o600, int(want)); err != nil {

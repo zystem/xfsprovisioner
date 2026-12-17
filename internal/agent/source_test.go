@@ -264,7 +264,7 @@ func TestSourcePutsTheDirectoryBackWhenTheMoveEndsAfterTheRename(t *testing.T) {
 	for _, k := range []string{api.AnnMoveTarget, api.AnnMoveState, api.AnnMoveIncoming, api.AnnMoveSourceIdle} {
 		delete(pv.Annotations, k)
 	}
-	cs.CoreV1().PersistentVolumes().Update(context.Background(), pv, metav1.UpdateOptions{})
+	_, _ = cs.CoreV1().PersistentVolumes().Update(context.Background(), pv, metav1.UpdateOptions{})
 	res := syncPV(a, cs, t)
 	if len(res.Errors) != 0 {
 		t.Fatal(res.Errors)

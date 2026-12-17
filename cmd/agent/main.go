@@ -238,7 +238,7 @@ func pass(ctx context.Context, log *slog.Logger, ag *agent.Agent, met *observe.A
 		log.Error("open base path", "error", err)
 		return false
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	ag.Volumes = st
 	list, err := pvs.List(labels.Everything())
 	if err != nil {
@@ -310,7 +310,7 @@ func startDoor(ctx context.Context, log *slog.Logger, cs kubernetes.Interface, n
 		return err
 	}
 	if err := door.Publish(ctx, cs, node, pin, port); err != nil {
-		ln.Close()
+		_ = ln.Close()
 		return err
 	}
 	srv := &door.Server{Reviewer: door.KubeReviewer{Client: cs, Audience: door.Audience}, Authorize: ag.AuthorizeMove,

@@ -98,6 +98,9 @@ func Check(c Config) Result {
 	if err != nil {
 		return fail(NoDevice, "%v", err)
 	}
+	if sf.Bsize <= 0 {
+		return fail(ProbeFail, "%s reports the block size %d", c.Base, sf.Bsize)
+	}
 	size := sf.Blocks * uint64(sf.Bsize)
 	free := sf.Bavail * uint64(sf.Bsize)
 	res := Result{Reason: OK, Dev: dev, Size: size, Free: free}
@@ -147,7 +150,7 @@ func probe(base, dev string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	name := fmt.Sprintf(".xfsprovisioner-probe-%d", os.Getpid())
 	removeProbeLeftovers(r) // of a probe that a kill cut short, by whatever process number it had
 	if err := r.Mkdir(name, 0o700); err != nil {
@@ -165,7 +168,7 @@ func probe(base, dev string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	if err := xfsquota.SetProjectOfFile(d, volume.ProbeProject); err != nil {
 		return err
 	}
@@ -176,7 +179,7 @@ func probe(base, dev string) (err error) {
 	if err != nil {
 		return fmt.Errorf("probe create file: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	buf := make([]byte, 64<<10)
 	var werr error
 	for i := 0; i < 32 && werr == nil; i++ { // 2 MiB

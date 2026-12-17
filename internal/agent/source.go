@@ -268,7 +268,9 @@ func (a *Agent) startPush(pv *corev1.PersistentVolume, req PushRequest, key, val
 		a.src.mu.Unlock()
 		a.log().Warn("push of a volume failed", "volume", req.PV, "to", req.Target, "final", req.Final, "failures", failures, "error", err)
 		if failures >= maxPushFailures {
-			a.moveFailed(base, snapshot, fmt.Errorf("sending the volume failed %d times: %v", failures, err))
+			if ferr := a.moveFailed(base, snapshot, fmt.Errorf("sending the volume failed %d times: %v", failures, err)); ferr != nil {
+				a.log().Warn("could not write move-error", "volume", req.PV, "error", ferr)
+			}
 		}
 	}()
 }

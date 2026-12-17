@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- golangci-lint (`.golangci.yml` with an explicit list of linters: `govet`, `staticcheck`, `ineffassign`, `errcheck`, `gocyclo`, `misspell`, `unused`, `gosec`, `gofmt`), as a check of `tools/code_checks.py` and in its own workflow `golangci-lint` (every pull request, every push to main, every week). The first run found 110 things: 65 unchecked errors and 24 `gosec` findings were mended or, where the code is right (the `unsafe` calls of the quota ioctls, the pinned TLS check of the door), marked with a `//nolint` and its reason. 21 functions over the `gocyclo` limit of 15 are the baseline in [docs/gocyclo-baseline.md](docs/gocyclo-baseline.md).
+
+### Fixed
+
+- The door's temporary rsync configuration was written without looking at the error of the close; the error is now returned. A failed write of `move-error` by the source agent is logged instead of dropped. The door's TLS pin is checked in `VerifyConnection`, which also runs for a resumed session. A `statfs` that reports a block size of 0 or less is refused (`probe_failed`) instead of being converted to a huge size, and a device number too big for `mknod` is refused.
+
 ## 0.2.1 - 2026-12-17
 
 ### Changed
