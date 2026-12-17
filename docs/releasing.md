@@ -88,7 +88,7 @@ allowed signers: good signature). The first release with the `docker push` steps
 three packages were public at once (an anonymous `helm pull` worked). The checks of
 [verifying-releases.md](verifying-releases.md) were run and passed, except those it lists as not run.
 Before the tag: no open Dependabot alert and no advisory, `code_checks.py` 4 of 4, doc tests 10 of 10,
-`tools/release.py --version 0.2.1 --no-push`. **Not run yet:** the OpenSSF Scorecard checks Packaging and
-Signed-Releases on this release (the next run of `scorecard.yml`).
+`tools/release.py --version 0.2.1 --no-push`. The OpenSSF Scorecard run of 2026-12-17 (00:40 UTC, on `de7c2b5`) gave Packaging 10 and Signed-Releases 8
+(3 of the last 3 releases signed; it rises to 10 when the older releases leave the window).
 **Not run:** a release that names a vulnerability with a CVE (0.2.0 names GO-2026-7038, which has no CVE
 alias in the VEX document).
