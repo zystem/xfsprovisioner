@@ -60,6 +60,12 @@ of [../SPEC.md](../SPEC.md) 5.5, not a feature) was added to `tools/cluster_e2e.
 10 of 10 (the binaries of the branch). Not run on the released images: the full end-to-end test, and
 an upgrade with volumes of 0.1.0 in use.
 
+**2026-12-17, the release 0.2.1** was installed over 0.2.0 in the same cluster with `helm upgrade` from the published chart
+(the values of the installed release; see [verifying-releases.md](verifying-releases.md) for the digests): five pods running
+and `ready=true` on the three workers; the classes were not made again. One PVC of `node-scratch` with a pod (8 MiB):
+a write of 4 MiB passed, the next one of 12 MiB gave `No space left on device`. Not run on 0.2.1: the full end-to-end test
+and an upgrade with volumes in use.
+
 ## What was run for the agent of the target node (2026-12-14)
 
 Unit tests (`internal/agent/move_test.go`): the incoming directory is made (marker `incoming:<old UID>`,
