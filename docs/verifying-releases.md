@@ -106,7 +106,12 @@ Later the same day (2026-12-17), on the files of the release downloaded with `gh
 - `gh attestation verify --bundle <file>.intoto.jsonl` for both binaries and the chart `.tgz` with no `gh` login (an empty
   `GH_CONFIG_DIR`, no `GH_TOKEN` or `GITHUB_TOKEN`): exit code 0 each.
 
-**Not run on 0.2.1:** the install of the released chart and images in a cluster.
+The release was installed in the Talos test cluster (`admin@home`) on 2026-12-17 over 0.2.0: `helm upgrade xfsprovisioner
+oci://ghcr.io/zystem/charts/xfsprovisioner --version 0.2.1` with the values of the installed release, after a dry run
+with `--dry-run=server`; revision 3 `deployed`. The image digests of the running pods (agent `907a4ea8...`, provisioner
+`effed81a...`) are the ones `cosign verify` gives for the tag `0.2.1` with the identity of `release.yml` at `refs/tags/v0.2.1`.
+
+**Not run on 0.2.1:** the full end-to-end test on the released images, and an upgrade with volumes in use.
 
 **2026-12-14, on the release 0.2.0**, from a machine with no login to ghcr (`gh` was logged in, which
 `gh attestation verify` needs; the release files were downloaded with `gh release download`):
