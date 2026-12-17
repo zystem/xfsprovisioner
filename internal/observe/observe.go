@@ -43,7 +43,7 @@ func Serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger) e
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
-		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		sc, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sc)
 	}()
@@ -210,9 +210,17 @@ func (a *Agent) Pass(res agent.Result, took time.Duration, now time.Time) {
 	defer a.mu.Unlock()
 	a.stats = res.Stats
 	a.lastPass = now
-	a.reconErrs += uint64(len(res.Errors))
-	a.orphansRm += uint64(res.Removed)
-	a.filesPrune += uint64(res.Pruned)
+	a.reconErrs += count(len(res.Errors))
+	a.orphansRm += count(res.Removed)
+	a.filesPrune += count(res.Pruned)
+}
+
+// count makes a counter step of a number of things that cannot be below zero.
+func count(n int) uint64 {
+	if n < 0 {
+		return 0
+	}
+	return uint64(n)
 }
 
 // LastPass returns the time of the last finished pass.

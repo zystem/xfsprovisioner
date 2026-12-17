@@ -18,6 +18,7 @@ Each page is one kind (tutorial, how-to, reference, explanation). A test
 | [faq.md](faq.md) | explanation | short answers |
 | [supported-versions.md](supported-versions.md) | reference | versions that were run |
 | [testing.md](testing.md) | how-to | run the tests, see what was run |
+| [gocyclo-baseline.md](gocyclo-baseline.md) | reference | the functions over the gocyclo limit that are not asked yet |
 | [releasing.md](releasing.md) | how-to | make a release (maintainer) |
 | [updating-rsync.md](updating-rsync.md) | how-to | change the version of the rsync in the agent image (maintainer) |
 | [verifying-releases.md](verifying-releases.md) | how-to | check the signatures of a release |

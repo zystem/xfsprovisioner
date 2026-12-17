@@ -7,7 +7,7 @@ exit code is the verdict and the XML is read as well.
 
 | Test | Command | Needs | Result file |
 |---|---|---|---|
-| Code checks (gofmt, `go vet`, staticcheck, govulncheck) | `tools/code_checks.py` | Go, a network the first time | `results/code_checks.xml` |
+| Code checks (gofmt, `go vet`, staticcheck, govulncheck, golangci-lint) | `tools/code_checks.py` | Go, a network the first time | `results/code_checks.xml` |
 | Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
 | End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases (with the move cases about 12 minutes); `--only-restart` only the cases that kill an agent in the middle of a move, about 8 minutes | `results/cluster_e2e.xml` |

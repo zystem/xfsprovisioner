@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static checks of the Go code; writes results/code_checks.xml (JUnit).
 
-Each check is one test case: gofmt, go vet, staticcheck, govulncheck. A check
+Each check is one test case: gofmt, go vet, staticcheck, govulncheck, golangci-lint. A check
 that finds something fails; the exit code is 1 when any fails. The tool
 versions are pinned here, so a change of a tool is a change of this file.
 
@@ -22,6 +22,7 @@ import junit  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@v0.8.2"  # 2026.2.2; 2026.1 cannot read Go 1.27
 GOVULNCHECK = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
+GOLANGCI = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"  # .golangci.yml; it reads the history (new-from-rev): checkout with fetch-depth 0
 
 # name, argument list, whether any output at all is a failure
 CHECKS = [
@@ -29,6 +30,7 @@ CHECKS = [
     ("go vet", ["go", "vet", "-buildvcs=false", "./..."], False),
     ("staticcheck", ["go", "run", STATICCHECK, "./..."], False),
     ("govulncheck", ["go", "run", GOVULNCHECK, "./..."], False),
+    ("golangci-lint", ["go", "run", GOLANGCI, "run", "./..."], False),
 ]
 
 

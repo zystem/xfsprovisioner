@@ -1,0 +1,34 @@
+# golangci-lint (.golangci.yml) on every pull request, every push to main and every week. It is its own step that calls one program;
+# the program version is pinned in tools/code_checks.py. A finding is mended in the code, never switched off, and a `//nolint` has its
+# reason next to it. The checkout has the whole history because .golangci.yml names the commit before which gocyclo is not asked.
+name: golangci-lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 4 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  golangci-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: python3 tools/code_checks.py --only golangci-lint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: golangci-lint-results
+          path: results/code_checks-golangci-lint.xml

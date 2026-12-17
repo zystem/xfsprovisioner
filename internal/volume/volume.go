@@ -131,7 +131,7 @@ func (s *Store) Scan() ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	ents, err := d.ReadDir(-1)
 	if err != nil {
 		return nil, err
@@ -156,7 +156,7 @@ func (s *Store) inspect(name string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	pid, inh, err := xfsquota.ProjectOfFile(f)
 	if err != nil {
 		return Info{}, err
@@ -266,7 +266,7 @@ func (s *Store) ensure(infos []Info, sp Spec) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if !res.Created {
 		if m := getMarker(f); m != sp.PVUID && (sp.AdoptFrom == "" || m != sp.AdoptFrom) {

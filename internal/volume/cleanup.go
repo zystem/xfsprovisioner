@@ -67,7 +67,7 @@ func (s *Store) PruneOlder(name string, cutoff time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer sub.Close()
+	defer func() { _ = sub.Close() }()
 	var files, dirs []string
 	err = fs.WalkDir(sub.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

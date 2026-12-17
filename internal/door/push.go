@@ -65,7 +65,7 @@ func Push(ctx context.Context, c PushConfig) (string, error) {
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, c.Rsync, args...)
+	cmd := exec.CommandContext(ctx, c.Rsync, args...) //nolint:gosec // G204: the rsync path is the agent's own flag and args is made by this package
 	env := c.Env
 	if env == nil {
 		env = os.Environ()
