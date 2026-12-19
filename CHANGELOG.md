@@ -5,6 +5,7 @@
 ### Added
 
 - golangci-lint (`.golangci.yml` with an explicit list of linters: `govet`, `staticcheck`, `ineffassign`, `errcheck`, `gocyclo`, `misspell`, `unused`, `gosec`, `gofmt`), as a check of `tools/code_checks.py` and in its own workflow `golangci-lint` (every pull request, every push to main, every week). The first run found 110 things: 65 unchecked errors and 24 `gosec` findings were mended or, where the code is right (the `unsafe` calls of the quota ioctls, the pinned TLS check of the door), marked with a `//nolint` and its reason. 21 functions over the `gocyclo` limit of 15 are the baseline in [docs/gocyclo-baseline.md](docs/gocyclo-baseline.md).
+- `tools/cluster_e2e.py`: a failed case that kills an agent now also reports, for each node, the free space and the size of each directory of the test, the node conditions (`DiskPressure`), the pods that are being deleted and the events of the namespace. The full run on the tag `v0.2.1` on 2026-12-19 had two such failures (an `ENOSPC` on the receiving node and a pod that did not go away) that the agent logs did not explain and that did not come back in a second run of the kill cases.
 
 ### Fixed
 

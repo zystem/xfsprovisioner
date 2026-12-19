@@ -37,6 +37,31 @@ def run(cmd, **kw):
     return subprocess.run(cmd, check=False, text=True, **kw)
 
 
+def node_report(k, nodes):
+    """What the nodes looked like when a case failed, for a failure that the agent log does not explain (a write that
+    gave ENOSPC with space left, a pod that did not go away): the free space of the volume and what each directory
+    of the test holds (from the test agent pod of the node), the conditions that are not Ready (DiskPressure), the pods
+    that have a deletion time, and the events of the namespace."""
+    out = []
+    for n in nodes:
+        for what in (["df", "-k", "/var/mnt/logs"], ["du", "-k", "-d", "1", BASE]):
+            r = k.kc("-n", NS, "exec", f"agent-{n}", "--", *what, check=False)
+            out.append(f"$ on {n}: {' '.join(what)}\n{(r.stdout or r.stderr)[-1500:]}")
+        try:
+            bad = [f"{c['type']}={c['status']} ({c.get('reason', '')})" for c in k.get("node", n)["status"]["conditions"]
+                   if (c["type"] == "Ready") != (c["status"] == "True")]
+        except (RuntimeError, KeyError, ValueError) as e:
+            bad = [f"not read: {e}"]
+        out.append(f"conditions of {n} that are not good: {bad or 'none'}")
+    try:
+        gone = [p["metadata"]["name"] for p in k.get("pods", "-n", NS)["items"] if p["metadata"].get("deletionTimestamp")]
+    except (RuntimeError, ValueError) as e:
+        gone = [f"not read: {e}"]
+    out.append(f"pods with a deletion time: {gone or 'none'}")
+    out.append("$ kubectl -n " + NS + " get events\n" + k.kc("-n", NS, "get", "events", "--sort-by=.lastTimestamp", check=False).stdout[-2500:])
+    return out
+
+
 class Cluster:
     def __init__(self, ctx):
         # An empty context is the cluster the program runs in (a Buildbot worker with a ServiceAccount).
@@ -840,6 +865,7 @@ def restart_scenarios(k, nodes, rep, state):
                 extra.append("$ kubectl " + " ".join(what) + "\n" + k.kc(*what, check=False).stdout[-1800:])
             for n in nodes:
                 extra.append(f"log of the agent of {n}:\n" + "\n".join(log(n).read_text().splitlines()[-12:]))
+            extra += node_report(k, nodes)
             raise type(e)(f"{e}\n" + "\n".join(extra)) from None
 
     def _one(tag, victim, trigger):
