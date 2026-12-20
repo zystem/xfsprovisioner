@@ -1,6 +1,10 @@
 package volume
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestDirName(t *testing.T) {
 	got, err := DirName("app", "logs-app-1", "3fa9c2d1-aaaa-bbbb-cccc-dddddddddddd")
@@ -73,5 +77,30 @@ func TestDuplicates(t *testing.T) {
 	})
 	if len(d) != 1 || len(d[ProjectMin]) != 2 {
 		t.Errorf("got %v", d)
+	}
+}
+
+// An exponent that the library does not end for is refused at once (the failing input of the weekly fuzz run of 2026-12-16 is in
+// testdata/fuzz/FuzzParseSize); the exponents that a size can use, and the suffixes "E" and "Ei", are as they were.
+func TestParseSizeExponents(t *testing.T) {
+	for _, s := range []string{"11E5899906842824", "11E-5899906842824", "1E+99999", "1e1001", "1E00001001"} {
+		done := make(chan error, 1)
+		go func() { _, err := ParseSize(s, 0); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%q accepted", s)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("ParseSize(%q) did not return in 5 s", s)
+		}
+	}
+	for s, want := range map[string]uint64{"5e6": 5000000, "1000E3": 1000000, "0.5e7": 5000000, "5000000E-0": 5000000} {
+		if got, err := ParseSize(s, 0); err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", s, got, err, want)
+		}
+	}
+	if _, err := ParseSize("1E", 0); err == nil || strings.Contains(err.Error(), "exponent") {
+		t.Errorf("1E (an exabyte, above the limit) must be refused for its size, not as an exponent: %v", err)
 	}
 }

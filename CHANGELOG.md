@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- `ParseSize` no longer hangs on a size with a huge exponent such as `11E5899906842824`: the Kubernetes quantity parser did not end for it (found by `FuzzParseSize` in the weekly run of 2026-12-16, which failed; its failing input is now in `internal/volume/testdata/fuzz/`). An exponent above 1000 in either direction is refused before the library is asked; a size has no use for one.
 - The door's temporary rsync configuration was written without looking at the error of the close; the error is now returned. A failed write of `move-error` by the source agent is logged instead of dropped. The door's TLS pin is checked in `VerifyConnection`, which also runs for a resumed session. A `statfs` that reports a block size of 0 or less is refused (`probe_failed`) instead of being converted to a huge size, and a device number too big for `mknod` is refused.
 
 ## 0.2.1 - 2026-12-17
