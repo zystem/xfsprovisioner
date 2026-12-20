@@ -1,0 +1,248 @@
+# Manifests of the log tests (the namespace and the Helm releases are in xfs-logtest.yaml of the cluster
+# repository). The ConfigMap "scripts" is made by logtest.py from generator.py and verify.py.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: verifier, namespace: xfs-logtest}
+spec:
+  selector: {matchLabels: {app: verifier}}
+  template:
+    metadata: {labels: {app: verifier}}
+    spec:
+      containers:
+      - name: v
+        image: python:3.13-alpine
+        command: [sleep, infinity]
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch, readOnly: true}
+        - {name: scripts, mountPath: /scripts}
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 256Mi}}
+      volumes:
+      - name: scratch
+        hostPath: {path: /var/mnt/logs/scratch, type: Directory}
+      - name: scripts
+        configMap: {name: scripts}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: steady, namespace: xfs-logtest}
+spec:
+  clusterIP: None
+  selector: {app: steady}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: steady, namespace: xfs-logtest}
+spec:
+  serviceName: steady
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: steady}}
+  template:
+    metadata: {labels: {app: steady}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: steady}}}
+      containers:
+      - name: gen
+        image: python:3.13-alpine
+        command: [python, -u, /scripts/generator.py]
+        env:
+        - {name: MODE, value: "steady"}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 64Mi}
+      volumes:
+      - name: scripts
+        configMap: {name: scripts}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations: {xfsprovisioner.example/size: 100Mi}
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: burst, namespace: xfs-logtest}
+spec:
+  clusterIP: None
+  selector: {app: burst}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: burst, namespace: xfs-logtest}
+spec:
+  serviceName: burst
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: burst}}
+  template:
+    metadata: {labels: {app: burst}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: burst}}}
+      containers:
+      - name: gen
+        image: python:3.13-alpine
+        command: [python, -u, /scripts/generator.py]
+        env:
+        - {name: MODE, value: "burst"}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 64Mi}
+      volumes:
+      - name: scripts
+        configMap: {name: scripts}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations: {xfsprovisioner.example/size: 20Mi}
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 20Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: oom, namespace: xfs-logtest}
+spec:
+  clusterIP: None
+  selector: {app: oom}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: oom, namespace: xfs-logtest}
+spec:
+  serviceName: oom
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: oom}}
+  template:
+    metadata: {labels: {app: oom}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: oom}}}
+      containers:
+      - name: gen
+        image: python:3.13-alpine
+        command: [python, -u, /scripts/generator.py]
+        env:
+        - {name: MODE, value: "oom"}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 48Mi}
+      volumes:
+      - name: scripts
+        configMap: {name: scripts}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations: {xfsprovisioner.example/size: 50Mi}
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 50Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: evict, namespace: xfs-logtest}
+spec:
+  clusterIP: None
+  selector: {app: evict}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: evict, namespace: xfs-logtest}
+spec:
+  serviceName: evict
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: evict}}
+  template:
+    metadata: {labels: {app: evict}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: evict}}}
+      containers:
+      - name: gen
+        image: python:3.13-alpine
+        command: [python, -u, /scripts/generator.py]
+        env:
+        - {name: MODE, value: "evict"}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 64Mi, ephemeral-storage: 64Mi}
+      volumes:
+      - name: scripts
+        configMap: {name: scripts}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations: {xfsprovisioner.example/size: 50Mi}
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 50Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mover, namespace: xfs-logtest}
+spec:
+  clusterIP: None
+  selector: {app: mover}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: mover, namespace: xfs-logtest}
+spec:
+  serviceName: mover
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: mover}}
+  template:
+    metadata: {labels: {app: mover}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app: mover}}}
+      containers:
+      - name: gen
+        image: python:3.13-alpine
+        command: [python, -u, /scripts/generator.py]
+        env:
+        - {name: MODE, value: "steady"}
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: scripts, mountPath: /scripts}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 64Mi}
+      volumes:
+      - name: scripts
+        configMap: {name: scripts}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations: {xfsprovisioner.example/size: 50Mi}
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources: {requests: {storage: 50Mi}}

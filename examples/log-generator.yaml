@@ -1,0 +1,69 @@
+# A test pod that writes logs into a node-scratch volume until it is near the quota,
+# then truncates the file and starts again, so the limit is hit and the pod stays alive.
+#   kubectl apply -f examples/log-generator.yaml
+#   kubectl -n xfs-logtest logs -f log-generator-0
+#   kubectl delete namespace xfs-logtest
+# The class makes the directory uid 0, gid 0, mode 0770 by default, so the pod runs as root.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: xfs-logtest
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: log-generator
+  namespace: xfs-logtest
+spec:
+  clusterIP: None
+  selector: {app: log-generator}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: log-generator
+  namespace: xfs-logtest
+spec:
+  serviceName: log-generator
+  replicas: 1
+  selector:
+    matchLabels: {app: log-generator}
+  template:
+    metadata:
+      labels: {app: log-generator}
+    spec:
+      containers:
+      - name: gen
+        image: busybox:1.37
+        command:
+        - sh
+        - -c
+        - |
+          n=0
+          while true; do
+            n=$((n+1))
+            line="$(date -u +%FT%TZ) level=INFO seq=$n msg=\"test log line of the generator, padding xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+            echo "$line" | tee -a /data/app.log
+            # at 90% of the 100 MiB quota: start the file again
+            used=$(du -sk /data | cut -f1)
+            if [ "$used" -gt 92160 ]; then
+              echo "level=WARN msg=\"near the quota, used=${used}KiB, truncating\""
+              : > /data/app.log
+            fi
+            sleep 0.05
+          done
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        resources:
+          requests: {cpu: 10m, memory: 8Mi}
+          limits: {memory: 32Mi}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+      annotations:
+        xfsprovisioner.example/size: 100Mi
+    spec:
+      accessModes: [ReadWriteOncePod]
+      storageClassName: node-scratch
+      resources:
+        requests: {storage: 100Mi}
