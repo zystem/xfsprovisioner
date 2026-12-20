@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs every native Go fuzz target and writes a JUnit file. The one entry point of fuzzing, the same in every repository:
 
-    python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE
+    python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --cache DIR --junit FILE
 
 The targets are the `FuzzXxx` functions of the `_test.go` files (a parser of input that the program does not control: SPEC.md,
 docs/testing.md). `--seconds` is the time for ALL the targets together; each one gets an equal share and runs alone
@@ -17,6 +17,10 @@ docs/testing.md). `--seconds` is the time for ALL the targets together; each one
                  `DIR/<target>/`, so the checkout stays clean. The regression inputs of the repository are replayed first
                  (`go test -run '^FuzzXxx$'`); a failure there is a failure of the target. Crashes already in DIR are not replayed:
                  they are the output of the run, and a fixed one is committed to `testdata/fuzz/` by a pull request.
+  --cache DIR    a folder that outlives the run but may be wiped at any time: the Go build cache (`go-build/`), the module cache
+                 (`go-mod/`, which also holds the toolchain that go.mod names) and nothing else; never the corpus. Everything is
+                 fetched before the first target runs (`go mod download` and the listing of the targets); a wiped folder only
+                 makes the next run slower (Go makes the module cache read-only: a runner that wipes it needs `chmod -R u+w` first). Without the flag Go uses its own default folders.
   --junit FILE   one test case for each target, with the properties seconds_requested, seconds_measured, execs and corpus_files.
                  A failing input, a replay that fails and a hang are failures; a target that did not run is an error.
 
@@ -53,6 +57,13 @@ def toolchain():
         if line.startswith("go "):
             return "go" + line.split()[1]
     sys.exit("no go line in go.mod")
+
+
+def cache_env(env, cache):
+    """The environment with the caches of Go under `cache`; `env` as it is when there is no folder."""
+    if cache is None:
+        return env
+    return dict(env, GOCACHE=str(cache / "go-build"), GOMODCACHE=str(cache / "go-mod"))
 
 
 def targets(env):
@@ -163,10 +174,17 @@ def main():
     ap.add_argument("--seconds", type=int, default=180, help="time for all the targets together")
     ap.add_argument("--corpus", type=pathlib.Path, default=ROOT / "results" / "fuzz-corpus")
     ap.add_argument("--crashes", type=pathlib.Path, default=ROOT / "results" / "fuzz-crashes")
+    ap.add_argument("--cache", type=pathlib.Path, default=None, help="folder for the Go build and module caches (may be wiped)")
     ap.add_argument("--junit", type=pathlib.Path, default=ROOT / "results" / "fuzz.xml")
     ap.add_argument("--only", help="run only the targets whose name contains this")
     a = ap.parse_args()
-    env = dict(os.environ, GOTOOLCHAIN=toolchain())
+    env = cache_env(dict(os.environ, GOTOOLCHAIN=toolchain()), a.cache.resolve() if a.cache else None)
+    if a.cache:
+        for d in ("go-build", "go-mod"):
+            (a.cache / d).mkdir(parents=True, exist_ok=True)
+        dl = go("mod", "download", env=env)  # all the fetching happens here, before the first target
+        if dl.returncode != 0:
+            sys.exit(dl.stderr)
     found = [t for t in targets(env) if not a.only or a.only in t[2]]
     if not found:
         sys.exit("no fuzz target found")
