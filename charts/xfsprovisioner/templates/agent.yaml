@@ -35,6 +35,7 @@ spec:
             - --interval={{ .Values.agent.interval }}
             - --min-free-percent={{ .Values.agent.minFreePercent }}
             - --metrics-addr=:{{ .Values.metrics.port }}
+            {{- include "xfsp.metricsTLSArgs" . | nindent 12 }}
             {{- if .Values.agent.door.enabled }}
             - --door-addr=:{{ .Values.agent.door.port }}
             - --door-service-account={{ .Release.Namespace }}/{{ include "xfsp.name" . }}-agent
@@ -48,15 +49,18 @@ spec:
             - {name: door, containerPort: {{ .Values.agent.door.port }}, hostPort: {{ .Values.agent.door.port }}}
             {{- end }}
           livenessProbe:
-            httpGet: {path: /healthz, port: metrics}
+            httpGet: {path: /healthz, port: metrics, scheme: {{ include "xfsp.metricsScheme" . }}}
           readinessProbe:
-            httpGet: {path: /readyz, port: metrics}
+            httpGet: {path: /readyz, port: metrics, scheme: {{ include "xfsp.metricsScheme" . }}}
           securityContext:
             privileged: {{ .Values.agent.privileged }}
           volumeMounts:
             - name: volume
               mountPath: {{ .Values.agent.hostPath }}
               mountPropagation: HostToContainer
+            {{- if .Values.metrics.tls.secretName }}
+            - {name: metrics-tls, mountPath: /etc/xfsprovisioner/metrics-tls, readOnly: true}
+            {{- end }}
             {{- if .Values.agent.door.enabled }}
             - name: move-token
               mountPath: /var/run/secrets/xfsprovisioner-move
@@ -66,6 +70,10 @@ spec:
       volumes:
         - name: volume
           hostPath: {path: {{ .Values.agent.hostPath }}, type: Directory}
+        {{- if .Values.metrics.tls.secretName }}
+        - name: metrics-tls
+          secret: {secretName: {{ .Values.metrics.tls.secretName | quote }}}
+        {{- end }}
         {{- if .Values.agent.door.enabled }}
         # The token that this agent shows to the door of another node when it moves a volume away (audience of the door).
         - name: move-token

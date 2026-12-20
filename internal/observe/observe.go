@@ -4,10 +4,13 @@ package observe
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -34,20 +37,102 @@ func Handler(reg *prometheus.Registry, ready func() error) http.Handler {
 	return m
 }
 
-// Serve listens on addr until ctx ends.
-func Serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger) error {
+// TLS names the files of the certificate and the key of the metrics server. Both empty: plain HTTP.
+type TLS struct {
+	CertFile, KeyFile string
+}
+
+// TLSFromFlags is nil for both names empty (plain HTTP), the pair for both given, and an error for one only.
+func TLSFromFlags(cert, key string) (*TLS, error) {
+	switch {
+	case cert == "" && key == "":
+		return nil, nil
+	case cert == "" || key == "":
+		return nil, errors.New("--metrics-tls-cert and --metrics-tls-key must be given together")
+	}
+	return &TLS{CertFile: cert, KeyFile: key}, nil
+}
+
+// certReloader gives the certificate to each new connection and reads the files again when either of them changed (a Secret that
+// is renewed is written in place by the kubelet), so a renewed certificate needs no restart. A file that cannot be read after the
+// first load leaves the last good certificate in use.
+type certReloader struct {
+	t     TLS
+	mu    sync.Mutex
+	cert  *tls.Certificate
+	stamp [2]time.Time
+	sizes [2]int64
+}
+
+func (r *certReloader) load() (*tls.Certificate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var stamp [2]time.Time
+	var sizes [2]int64
+	for i, f := range []string{r.t.CertFile, r.t.KeyFile} {
+		st, err := os.Stat(f)
+		if err != nil {
+			if r.cert != nil {
+				return r.cert, nil
+			}
+			return nil, err
+		}
+		stamp[i], sizes[i] = st.ModTime(), st.Size()
+	}
+	if r.cert != nil && stamp == r.stamp && sizes == r.sizes {
+		return r.cert, nil
+	}
+	c, err := tls.LoadX509KeyPair(r.t.CertFile, r.t.KeyFile)
+	if err != nil {
+		if r.cert != nil {
+			return r.cert, nil
+		}
+		return nil, err
+	}
+	r.cert, r.stamp, r.sizes = &c, stamp, sizes
+	return r.cert, nil
+}
+
+// Config makes the TLS configuration of the server: TLS 1.2 or later, and the certificate that is read again when it changes.
+// It fails when the files cannot be read now, so a wrong path stops the program at the start.
+func (t TLS) Config() (*tls.Config, error) {
+	if t.CertFile == "" || t.KeyFile == "" {
+		return nil, errors.New("the certificate and the key must both be given")
+	}
+	r := &certReloader{t: t}
+	if _, err := r.load(); err != nil {
+		return nil, fmt.Errorf("metrics TLS: %w", err)
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.load() },
+	}, nil
+}
+
+// Serve listens on addr until ctx ends. With a non-nil t it serves HTTPS (see TLS), else plain HTTP.
+func Serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger, t *TLS) error {
+	var cfg *tls.Config
+	if t != nil {
+		var err error
+		if cfg, err = t.Config(); err != nil {
+			return err
+		}
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, TLSConfig: cfg}
 	go func() {
 		<-ctx.Done()
 		sc, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sc)
 	}()
-	log.Info("serving metrics and health", "addr", ln.Addr().String())
+	log.Info("serving metrics and health", "addr", ln.Addr().String(), "tls", cfg != nil)
+	if cfg != nil {
+		ln = tls.NewListener(ln, cfg)
+	}
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -18,3 +18,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail (printf "storageClass.parameters.basePath %q must be inside agent.hostPath %q" $b $h) -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "xfsp.metricsTLSArgs" -}}
+{{- if .Values.metrics.tls.secretName }}
+- --metrics-tls-cert=/etc/xfsprovisioner/metrics-tls/tls.crt
+- --metrics-tls-key=/etc/xfsprovisioner/metrics-tls/tls.key
+{{- end }}
+{{- end -}}
+{{- define "xfsp.metricsScheme" -}}{{ if .Values.metrics.tls.secretName }}HTTPS{{ else }}HTTP{{ end }}{{- end -}}

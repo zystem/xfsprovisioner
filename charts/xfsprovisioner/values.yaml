@@ -77,6 +77,12 @@ provisioner:
 
 metrics:
   port: 9090
+  # HTTPS for /metrics, /healthz and /readyz of both programs. Empty: plain HTTP. Otherwise the name of a Secret in the release's
+  # namespace with the keys tls.crt and tls.key (the kind that cert-manager or `kubectl create secret tls` makes). The programs read
+  # the files again when they change, so a renewed certificate needs no restart. The probes use HTTPS (the kubelet does not check
+  # the certificate); a scraper must trust the certificate and name a host that it covers (a Pod IP is not one, see the docs).
+  tls:
+    secretName: ""
 
 # Labels the node gets: <group>/ready. Change only together with the code.
 nameOverride: ""

@@ -577,7 +577,9 @@ Changing a parameter needs a restart of the agent (stated in the reference page)
 ## 7. Metrics and health
 
 Port 9090 on both programs; `/metrics`, `/healthz` (process alive), `/readyz`
-(informers synced, for the agent also: not stuck in reconcile).
+(informers synced, for the agent also: not stuck in reconcile). Plain HTTP, or HTTPS (TLS 1.2 or later) when
+`--metrics-tls-cert` and `--metrics-tls-key` are given; the certificate is read again when the files change.
+No client certificate check and no login.
 
 Agent (labels in brackets):
 

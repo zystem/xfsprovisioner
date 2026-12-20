@@ -183,6 +183,10 @@ def main():
             r = run(["helm", "template", "x", "charts/xfsprovisioner", "--set", "agent.hostPath=/var/mnt/logs",
                      "--set", "storageClass.parameters.basePath=/other/dir"])
             assert r.returncode != 0 and "must be inside" in r.stderr, "a base path outside the host path was accepted"
+            r = run(["helm", "template", "x", "charts/xfsprovisioner", *base, "--set", "metrics.tls.secretName=m"])
+            assert r.returncode == 0 and r.stdout.count("--metrics-tls-cert=") == 2 and r.stdout.count("scheme: HTTPS") == 4, \
+                "the TLS value did not reach both programs and their probes"
+            assert "metrics-tls" not in run(["helm", "template", "x", "charts/xfsprovisioner", *base]).stdout, "TLS objects without the value"
         case("the chart renders, and refuses missing or inconsistent values", chart)
 
     suite = ET.Element("testsuite", name="doc_tests", tests=str(len(cases)), failures=str(sum(1 for c in cases if c[1])))
