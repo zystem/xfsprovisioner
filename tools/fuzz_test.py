@@ -37,6 +37,13 @@ def t_verdict():
     assert fuzz.verdict([case(requested=5)], 20) == 1, "the seconds asked for must add up to 90 % of N"
 
 
+def t_cache_env():
+    base = {"A": "1"}
+    assert fuzz.cache_env(base, None) == base
+    e = fuzz.cache_env(base, pathlib.Path("/c"))
+    assert e["GOCACHE"] == "/c/go-build" and e["GOMODCACHE"] == "/c/go-mod" and e["A"] == "1" and "GOCACHE" not in base
+
+
 def t_target_id():
     assert fuzz.target_id("github.com/zystem/xfsprovisioner/internal/class", "FuzzParse") == "internal_class.FuzzParse"
     assert fuzz.target_id("github.com/zystem/xfsprovisioner/internal/class", "FuzzParse") != \
