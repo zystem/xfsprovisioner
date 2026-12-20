@@ -28,7 +28,7 @@ jobs:
     uses: zystem/ci/.github/workflows/fuzz-pr-go.yml@cb5dca8982178801a4f1a679f706a5150badbf60 # v0.1.1
     with:
       seconds: 180
-      cache: true
+      cache: false   # v0.1.1 builds the key from 'src/./go.sum' and fails; true again with zystem/ci v0.1.2 (the fuzz run itself is the same, only slower)
 
   fuzz:
     if: github.event_name != 'pull_request'
