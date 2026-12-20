@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -66,11 +67,39 @@ func DirName(namespace, pvc, pvUID string) (string, error) {
 // MaxSize is the largest size that is accepted anywhere: 1 PiB, more than any one XFS file system under a node-local volume.
 const MaxSize = 1 << 50
 
+// maxExponent is the largest power of ten, up or down, that a size may be written with.
+const maxExponent = 1000
+
+// exponentOutOfRange is true when s ends in a decimal exponent ("e" or "E", an optional sign and digits only) whose
+// absolute value is above maxExponent. "1E" and "1Ei" are the suffixes of an exabyte and have no digits after the letter.
+func exponentOutOfRange(s string) bool {
+	i := strings.LastIndexAny(s, "eE")
+	if i < 0 {
+		return false
+	}
+	sign := strings.TrimLeft(s[i+1:], "+-")
+	if len(s[i+1:])-len(sign) > 1 || sign == "" || strings.Trim(sign, "0123456789") != "" {
+		return false // "1E", "1Ei", or not an exponent: the library judges it
+	}
+	digits := strings.TrimLeft(sign, "0")
+	if len(digits) > 4 {
+		return true
+	}
+	n, _ := strconv.Atoi(digits) // at most 4 digits; "" gives 0
+	return n > maxExponent
+}
+
 // ParseSize reads a Kubernetes quantity ("500Mi", "2G", "1048576") and
 // returns bytes. Zero, negative and fractional-byte values are refused, and
 // so is a value above max (when max > 0).
 func ParseSize(s string, max uint64) (uint64, error) {
-	q, err := resource.ParseQuantity(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	// The library does not end for an exponent of the size of 11E5899906842824 (found by FuzzParseSize on 2026-12-16, in the weekly run on
+	// GitHub), and a large negative one costs time. A size of at most 1 PiB has no use for them, so they are refused before the library is asked.
+	if exponentOutOfRange(s) {
+		return 0, fmt.Errorf("size %q has an exponent beyond %d", s, maxExponent)
+	}
+	q, err := resource.ParseQuantity(s)
 	if err != nil {
 		return 0, fmt.Errorf("size %q: %w", s, err)
 	}
