@@ -1,6 +1,6 @@
 # Fuzzing of every parser of input that the program does not control (internal/*/fuzz_test.go, tools/fuzz.py, which takes the same
-# flags in every repository: --seconds, --corpus, --crashes, --junit): a short run on every pull request (the regression inputs are
-# replayed first; 180 seconds for all the targets together) and a long run every week (10800 seconds for all of them, 30 minutes for
+# flags in every repository: --seconds, --corpus, --crashes, --cache, --junit): a short run on every pull request (the shared workflow
+# fuzz-pr-go of zystem/ci; the regression inputs are replayed first; 180 seconds for all the targets together) and a long run every week (10800 seconds for all of them, 30 minutes for
 # each of the six targets). The long run moves to the shared Buildbot fuzz project, with the corpus kept on its volume, and this
 # `schedule:` goes when the first run there has passed. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
 # regression test together with the fix. Never a lower time, a skipped target or a suppression to get green.
@@ -21,11 +21,21 @@ permissions:
   contents: read
 
 jobs:
+  fuzz-pr:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: zystem/ci/.github/workflows/fuzz-pr-go.yml@cb5dca8982178801a4f1a679f706a5150badbf60 # v0.1.1
+    with:
+      seconds: 180
+      cache: true
+
   fuzz:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '10800' || (github.event_name == 'workflow_dispatch' && inputs.seconds || '180') }}
+      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '10800' || inputs.seconds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

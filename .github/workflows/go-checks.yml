@@ -1,0 +1,26 @@
+# govulncheck and golangci-lint (.golangci.yml): the shared workflow of zystem/ci, on every pull request, every push to main, every day
+# (new vulnerabilities are published without a change of the code) and by hand. A finding is mended in the code, never switched off,
+# and a `//nolint` has its reason next to it. tools/code_checks.py runs the same checks (and gofmt, go vet and staticcheck) in the ci and
+# weekly workflows and on a workstation; the tool versions here are the ones pinned in it.
+name: go-checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "29 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-checks:
+    permissions:
+      contents: read
+    uses: zystem/ci/.github/workflows/go-checks.yml@cb5dca8982178801a4f1a679f706a5150badbf60 # v0.1.1
+    with:
+      working-directory: .
+      govulncheck-version: v1.11.0
+      golangci-lint-version: v2.16.0
