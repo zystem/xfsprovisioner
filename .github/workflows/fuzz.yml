@@ -1,6 +1,8 @@
-# Fuzzing of every parser of input that the program does not control (internal/*/fuzz_test.go, tools/fuzz.py): a short run on every
-# pull request (the seed inputs are replayed by `go test` in ci.yml; this fuzzes each target for 30 seconds more) and a long run every
-# week (30 minutes for each target). A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
+# Fuzzing of every parser of input that the program does not control (internal/*/fuzz_test.go, tools/fuzz.py, which takes the same
+# flags in every repository: --seconds, --corpus, --crashes, --junit): a short run on every pull request (the regression inputs are
+# replayed first; 180 seconds for all the targets together) and a long run every week (10800 seconds for all of them, 30 minutes for
+# each of the six targets). The long run moves to the shared Buildbot fuzz project, with the corpus kept on its volume, and this
+# `schedule:` goes when the first run there has passed. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
 # regression test together with the fix. Never a lower time, a skipped target or a suppression to get green.
 name: fuzz
 
@@ -11,8 +13,8 @@ on:
   workflow_dispatch:
     inputs:
       seconds:
-        description: "seconds for each target"
-        default: "300"
+        description: "seconds for all the targets together"
+        default: "600"
         required: true
 
 permissions:
@@ -23,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '1800' || (github.event_name == 'workflow_dispatch' && inputs.seconds || '30') }}
+      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '10800' || (github.event_name == 'workflow_dispatch' && inputs.seconds || '180') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,12 +33,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: python3 -I tools/fuzz.py --seconds "${FUZZ_SECONDS}"
+      - run: python3 -I tools/fuzz_test.py
+      - run: python3 -I tools/fuzz.py --seconds "${FUZZ_SECONDS}" --corpus results/fuzz-corpus --crashes results/fuzz-crashes --junit results/fuzz.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: fuzz-results
           path: |
             results/fuzz.xml
-            internal/*/testdata/fuzz/
+            results/fuzz_script_tests.xml
+            results/fuzz-crashes/
           if-no-files-found: ignore

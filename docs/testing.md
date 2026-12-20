@@ -11,7 +11,7 @@ exit code is the verdict and the XML is read as well.
 | Unit tests (race detector on) | `tools/unit_test.py` | Go, gcc | `results/unit.xml` |
 | File system tests on real XFS | `tools/cluster_fs_test.py --context <ctx> --node <node>` | a cluster with an XFS volume with `prjquota` on the node | `results/internal_volume.xml`, `results/internal_preflight.xml` |
 | End-to-end on a cluster | `tools/cluster_e2e.py --context <ctx> --workers <n1,n2,n3>` | the same on three nodes; takes about 25 minutes (the real 10 minute `orphanTTL`). `--only-pinned` runs only the pinned-volume cases (with the move cases about 12 minutes); `--only-restart` only the cases that kill an agent in the middle of a move, about 8 minutes | `results/cluster_e2e.xml`; a failed kill case adds the free space and the directory sizes of each node, the node conditions (`DiskPressure`), the pods that are being deleted and the events of the namespace |
-| Fuzz targets of the parsers (Go native fuzzing) | `tools/fuzz.py --seconds 30` | Go; `--seconds 1800` is the weekly run | `results/fuzz.xml`, and the inputs that fail in `internal/*/testdata/fuzz/` |
+| Fuzz targets of the parsers (Go native fuzzing) | `python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE` (the same in every repository; `--seconds 180` is a pull request, `10800` the weekly run) | Go | `results/fuzz.xml`, and the inputs that fail in `internal/*/testdata/fuzz/` |
 | Soak test with chaos on a cluster (hours) | `tools/cluster_soak.py --context <ctx> --workers <n1,n2,n3> --hours 8` | the same as the e2e; **runs for hours: start it from Buildbot or GitHub, not from a laptop that can sleep** (see below). `--hours 0.1` is a try (the end checks add up to 25 minutes) | `results/cluster_soak.xml`, `results/soak-events.jsonl`, `results/soak-samples.csv`, `results/findings/` |
 | Loop-device XFS tests | `tools/loop_xfs_test.py` | root, `mkfs.xfs`, `mount` | `results/loop_volume.xml` |
 | All tests on a loop XFS with the race detector, and at least 80% statement coverage of `internal/` | `tools/loop_xfs_test.py --full` | the same, and gcc | `results/loop_full.xml`, `results/cover.out` |
@@ -237,9 +237,13 @@ logs when it fails.
 
 ## Fuzzing (2026-12-16)
 
-The seed inputs are in the code (`f.Add`) and are replayed by every `go test`. `tools/fuzz.py` runs each `FuzzXxx` target for a time (one at a time: the tool takes
-one target for each run) and writes `results/fuzz.xml`; the workflow `fuzz` runs it with 30 seconds on every pull request and with 1800 seconds every week. A failing
-input is written by Go to `testdata/fuzz/<target>/` of the package: it is committed with the fix and is then a regression test.
+The seed inputs are in the code (`f.Add`) and are replayed by every `go test`. `tools/fuzz.py` runs each `FuzzXxx` target (one at a time: the tool takes
+one target for each run) and divides `--seconds` between them. It replays the regression inputs first, keeps the corpus of each target in `--corpus` (`<package>.<FuzzXxx>/`; an empty one is
+seeded from `testdata/fuzz/`), moves each failing input from `testdata/fuzz/<target>/` of the package to `--crashes`, and writes one JUnit case for each target with the properties
+`seconds_requested`, `seconds_measured`, `execs` and `corpus_files`. The exit code is 0 only when nothing failed and every target measured at least 90 % of its share; a target that
+does not end 5 minutes after its share is killed and fails. The workflow `fuzz` runs it with 180 seconds for all the targets on every pull request and with 10800 seconds every week
+(it keeps no corpus on GitHub; the long run moves to the shared Buildbot project, which keeps it on a volume, and then the `schedule:` goes). A failing
+input is committed to `testdata/fuzz/<target>/` of its package with the fix and is then a regression test. `tools/fuzz_test.py` tests the script's own rules (the verdict, the folders).
 
 Targets: `FuzzParseSize` (volume), `FuzzParse` (class: StorageClass parameters), `FuzzParseMovedFrom` (api), `FuzzParseJournal` (provisioner), `FuzzParse` (mountinfo), `FuzzModuleConfigPath` (door).
 The input that the program does not read this way, and so has no target: the output of `xfs_quota` (the program uses the quota system calls, not the text), and the rsync stream (the program
@@ -247,8 +251,14 @@ does not parse it: rsync does).
 
 **Run on 2026-12-16** on a workstation, 20 to 30 seconds for each target: the first run found that `ParseSize` accepted `1E` and refused the same number written out (fixed:
 a size above 1 PiB is refused in every notation); the other five targets found nothing (13.9 million executions of `ParseMovedFrom`, 3.1 million of `class.Parse`, 6.3 million of mountinfo,
-0.3 million of the journal, 0.5 million of the door's path in 20 to 56 seconds). **Not run:** the weekly run of 30 minutes for each target, the workflow on GitHub, and a fuzz target of the door's
+0.3 million of the journal, 0.5 million of the door's path in 20 to 56 seconds). **Not run on 2026-12-16:** the weekly run of 30 minutes for each target, the workflow on GitHub, and a fuzz target of the door's
 first line (a token and a volume name: split on a space, nothing more).
+
+**The weekly run of 2026-12-16 on GitHub failed** on `FuzzParseSize` after 62 seconds: `resource.ParseQuantity` does not return for `11E5899906842824`. The input was in the artifact of
+the run only; it was never committed. It is now `internal/volume/testdata/fuzz/FuzzParseSize/6b10ab47a481b4b0` and `ParseSize` refuses an exponent above 1000 (PR 32, 2026-12-20).
+**Run on 2026-12-20** with the new contract, on a workstation: `--seconds 60` for the six targets, 0 failed, each target 10 to 11 seconds, 74 thousand to 5.9 million executions; a
+temporary target that fails on an input with `x` gave exit 1, left the input in `--crashes/internal_volume.FuzzZZ/` and left the checkout clean. **Not run:** the contract on GitHub or on
+Buildbot, a run longer than 90 seconds, and the replay of a crash from an earlier run.
 ## Soak test with chaos (`tools/cluster_soak.py`, 2026-12-15)
 
 For the hours it runs, one worker creates and deletes volumes without a move, and five move a volume each: the move is normal, cancelled in the
