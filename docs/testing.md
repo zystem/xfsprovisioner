@@ -236,6 +236,17 @@ after `done` (the PV was on the target node, the PVC `Bound`); the next run pass
 case now prints the pods, the PVs, the node labels, the `describe` of the pod and the tails of the agent
 logs when it fails.
 
+## Metrics over HTTPS with cert-manager (2026-12-21)
+
+Run in the test cluster `admin@home`, in a namespace made for it and removed afterwards; the installed release (0.2.1, plain HTTP) was not touched. cert-manager made the certificate: a self-signed `Issuer`, a CA `Certificate`, an `Issuer` from that CA and a `Certificate` with the names of a Service (ECDSA P-256) into the Secret `metrics-tls`. A pod mounted the Secret at `/etc/xfsprovisioner/metrics-tls` and ran a small server built from `internal/observe` of `main` (the server of both programs, with `--metrics-tls-cert` and `--metrics-tls-key`), with liveness and readiness probes with `scheme: HTTPS`. The real agent and provisioner were not used: the agent needs an XFS volume, and a second provisioner would share the PVCs of the installed one.
+
+- The pod became `1/1 Ready`: the kubelet's HTTPS probes pass without checking the certificate.
+- A scraper pod with `curl --cacert` (the `ca.crt` of the CA) and the name of the Service: `200`, certificate verified, TLS 1.3, the metrics present. Without trusting the CA: curl exit 60 (the certificate is not trusted). A plain `http://` request to the port: `400`, not served. A client limited to TLS 1.1: handshake refused (curl exit 35).
+- Renewal: the Secret was deleted, cert-manager made a new one (new serial number, new end date), and after about a minute the server showed the new certificate to new connections; the pod was not restarted (restart count 0).
+- The chart rendered with `metrics.tls.secretName=metrics-tls` and a server-side dry run against the cluster accepted all 12 objects.
+
+**Not run:** the real agent and provisioner with TLS in a cluster, Prometheus as the scraper (its `tls_config` and the name it asks for), an upgrade of the installed release to a version with the flags, and a certificate that cert-manager renews by itself on its schedule (the Secret was deleted by hand instead).
+
 ## Fuzzing (2026-12-16)
 
 The seed inputs are in the code (`f.Add`) and are replayed by every `go test`. `tools/fuzz.py` runs each `FuzzXxx` target (one at a time: the tool takes
