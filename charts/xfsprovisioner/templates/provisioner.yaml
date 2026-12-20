@@ -34,6 +34,7 @@ spec:
             - --lease-name={{ include "xfsp.name" . }}
             - --workers={{ .Values.provisioner.workers }}
             - --metrics-addr=:{{ .Values.metrics.port }}
+            {{- include "xfsp.metricsTLSArgs" . | nindent 12 }}
             {{- if .Values.provisioner.enableMove }}
             - --enable-move
             {{- end }}
@@ -43,14 +44,23 @@ spec:
           ports:
             - {name: metrics, containerPort: {{ .Values.metrics.port }}}
           livenessProbe:
-            httpGet: {path: /healthz, port: metrics}
+            httpGet: {path: /healthz, port: metrics, scheme: {{ include "xfsp.metricsScheme" . }}}
           readinessProbe:
-            httpGet: {path: /readyz, port: metrics}
+            httpGet: {path: /readyz, port: metrics, scheme: {{ include "xfsp.metricsScheme" . }}}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           resources: {{- toYaml .Values.provisioner.resources | nindent 12 }}
+          {{- if .Values.metrics.tls.secretName }}
+          volumeMounts:
+            - {name: metrics-tls, mountPath: /etc/xfsprovisioner/metrics-tls, readOnly: true}
+          {{- end }}
+      {{- if .Values.metrics.tls.secretName }}
+      volumes:
+        - name: metrics-tls
+          secret: {secretName: {{ .Values.metrics.tls.secretName | quote }}}
+      {{- end }}
       {{- with .Values.provisioner.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

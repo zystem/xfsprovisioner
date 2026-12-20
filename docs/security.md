@@ -13,7 +13,7 @@ Kind: explanation (what to expect and why). Rules for secrets and findings are i
 
 - **No encryption, no replication, no backup.** A lost node is lost data.
 - **No isolation from the node's root.** Anyone with root on the node reads every volume.
-- **No authentication of the metrics port.** `/metrics`, `/healthz` and `/readyz` are plain HTTP on `:9090` (`--metrics-addr`); restrict them with a NetworkPolicy or switch them off with an empty address.
+- **No authentication of the metrics port, and plain HTTP by default.** `/metrics`, `/healthz` and `/readyz` are served on `:9090` (`--metrics-addr`) without a login. They are plain HTTP unless a certificate is given (`--metrics-tls-cert` and `--metrics-tls-key`, chart value `metrics.tls.secretName`): then they are HTTPS with TLS 1.2 or later, which keeps the data from being read or changed on the way, but still lets anyone who can reach the port read it (there is no client certificate check). Restrict the port with a NetworkPolicy, or switch it off with an empty address.
 - **The agent is privileged** (chart value `agent.privileged`, default on) because it needs `CAP_SYS_ADMIN`-class access for `quotactl` and a device node for the XFS block device.
 
 ## Assets, actors and the threat model

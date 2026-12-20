@@ -2,11 +2,21 @@ package observe
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +140,7 @@ func TestServeAnswersAndStopsWithTheContext(t *testing.T) {
 	_ = ln.Close()
 	done := make(chan error, 1)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	go func() { done <- Serve(ctx, addr, Handler(prometheus.NewRegistry(), nil), log) }()
+	go func() { done <- Serve(ctx, addr, Handler(prometheus.NewRegistry(), nil), log, nil) }()
 	var resp *http.Response
 	for i := 0; i < 100; i++ {
 		if resp, err = http.Get("http://" + addr + "/healthz"); err == nil {
@@ -151,7 +161,7 @@ func TestServeAnswersAndStopsWithTheContext(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not stop")
 	}
-	if err := Serve(context.Background(), "256.0.0.1:1", http.NewServeMux(), log); err == nil {
+	if err := Serve(context.Background(), "256.0.0.1:1", http.NewServeMux(), log, nil); err == nil {
 		t.Error("a bad address was accepted")
 	}
 }
@@ -165,5 +175,161 @@ func TestLastPass(t *testing.T) {
 	a.Pass(agent.Result{}, time.Second, now)
 	if !a.LastPass().Equal(now) {
 		t.Error("LastPass is not the time of the pass")
+	}
+}
+
+// writeCert writes a self-signed certificate for 127.0.0.1 and its key; serial tells two certificates apart.
+func writeCert(t *testing.T, dir string, serial int64) (certFile, keyFile string, pool *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "metrics-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile = filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	pool = x509.NewCertPool()
+	pool.AddCert(c)
+	return certFile, keyFile, pool
+}
+
+// serialSeen connects over TLS, checks the certificate against pool and returns the serial number that the server showed.
+func serialSeen(t *testing.T, addr string, pool *x509.CertPool) int64 {
+	t.Helper()
+	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatalf("tls dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	return conn.ConnectionState().PeerCertificates[0].SerialNumber.Int64()
+}
+
+// startTLS serves HTTPS with the files, and returns its address and a stop function that checks the end of Serve.
+func startTLS(t *testing.T, certFile, keyFile string) (addr string, stop func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr = ln.Addr().String()
+	_ = ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	go func() {
+		done <- Serve(ctx, addr, Handler(prometheus.NewRegistry(), nil), log, &TLS{CertFile: certFile, KeyFile: keyFile})
+	}()
+	return addr, func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Serve returned %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not stop")
+		}
+	}
+}
+
+func TestServeHTTPSAnswersAndRefusesPlainHTTP(t *testing.T) {
+	certFile, keyFile, pool := writeCert(t, t.TempDir(), 1)
+	addr, stop := startTLS(t, certFile, keyFile)
+	defer stop()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	var resp *http.Response
+	var err error
+	for i := 0; i < 100; i++ {
+		if resp, err = client.Get("https://" + addr + "/healthz"); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("https healthz: %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	if plain, err := http.Get("http://" + addr + "/healthz"); err == nil { // Go answers 400 to a plain request on a TLS port
+		if plain.StatusCode == 200 {
+			t.Error("plain HTTP was served on the TLS port")
+		}
+		_ = plain.Body.Close()
+	}
+}
+
+func TestServeHTTPSTakesARenewedCertificateAndKeepsTheLastGoodOne(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, pool1 := writeCert(t, dir, 1)
+	addr, stop := startTLS(t, certFile, keyFile)
+	defer stop()
+	var got int64
+	for i := 0; i < 100 && got == 0; i++ {
+		if c, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool1, MinVersion: tls.VersionTLS12}); err == nil {
+			got = c.ConnectionState().PeerCertificates[0].SerialNumber.Int64()
+			_ = c.Close()
+		} else {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if got != 1 {
+		t.Fatalf("serial %d, want 1", got)
+	}
+	_, _, pool2 := writeCert(t, dir, 2) // renewed in place, with a modification time that differs
+	later := time.Now().Add(time.Minute)
+	for _, f := range []string{certFile, keyFile} {
+		if err := os.Chtimes(f, later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := serialSeen(t, addr, pool2); got != 2 {
+		t.Errorf("after the renewal the serial is %d, want 2", got)
+	}
+	if err := os.WriteFile(certFile, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := serialSeen(t, addr, pool2); got != 2 {
+		t.Errorf("with a broken file the serial is %d, want 2 (the last good one)", got)
+	}
+}
+
+func TestServeRefusesFilesThatCannotBeRead(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := Serve(context.Background(), "127.0.0.1:0", http.NewServeMux(), log, &TLS{CertFile: "/nonexistent/c", KeyFile: "/nonexistent/k"})
+	if err == nil {
+		t.Error("missing files were accepted")
+	}
+}
+
+func TestTLSFromFlags(t *testing.T) {
+	if got, err := TLSFromFlags("", ""); got != nil || err != nil {
+		t.Errorf("empty: %v %v", got, err)
+	}
+	if _, err := TLSFromFlags("c", ""); err == nil {
+		t.Error("a certificate without a key was accepted")
+	}
+	if _, err := TLSFromFlags("", "k"); err == nil {
+		t.Error("a key without a certificate was accepted")
+	}
+	if got, err := TLSFromFlags("c", "k"); err != nil || got == nil || got.CertFile != "c" || got.KeyFile != "k" {
+		t.Errorf("pair: %v %v", got, err)
 	}
 }

@@ -37,6 +37,7 @@ line here. "Required" means the chart refuses to render without it.
 | `provisioner.tolerations` | `[]` | |
 | `provisioner.podAnnotations` | `{}` | |
 | `metrics.port` | `9090` | Port of `/metrics`, `/healthz`, `/readyz` of both programs. |
+| `metrics.tls.secretName` | empty (plain HTTP) | Name of a Secret in the release's namespace with the keys `tls.crt` and `tls.key` (the kind that cert-manager or `kubectl create secret tls` makes). Set: both programs get the two flags `--metrics-tls-*`, the Secret is mounted read-only, and the liveness and readiness probes use HTTPS (the kubelet does not check the certificate). A scraper must trust the certificate and name a host it covers. A renewed Secret is picked up without a restart; a change of this value restarts the Pods. |
 | `nameOverride` | empty | Name of the objects. |
 
 A change of a value that is read by the agent at start (the StorageClass parameters)

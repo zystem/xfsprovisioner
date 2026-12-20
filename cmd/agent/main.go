@@ -50,22 +50,24 @@ func main() {
 		return
 	}
 	var (
-		node      = flag.String("node-name", os.Getenv("NODE_NAME"), "name of this node (default: $NODE_NAME)")
-		className = flag.String("storage-class", "node-scratch", "name of the StorageClass, or several names separated by commas; their parameters are read once at start and must be the same")
-		base      = flag.String("base-path", "", "with --once only: the directory to check")
-		mountpt   = flag.String("expected-mountpoint", "", "mount point of the volume that must hold basePath; detects a stale mount view (default: not checked)")
-		minFree   = flag.Float64("min-free-percent", 10, "least free space of the file system, in percent; 0 turns the check off")
-		interval  = flag.Duration("interval", 30*time.Second, "time between full passes")
-		label     = flag.String("label", "xfsprovisioner.example/ready", "node label set to true or false")
-		devDir    = flag.String("dev-dir", "/run/xfsprovisioner", "where a block device node is made when /dev has none")
-		kubecfg   = flag.String("kubeconfig", "", "path of a kubeconfig; empty means in-cluster")
-		metrics   = flag.String("metrics-addr", ":9090", "address of /metrics, /healthz and /readyz; empty turns the server off")
-		doorAddr  = flag.String("door-addr", "", "address of the door for moving a volume here, such as :8443; empty means no door (a move to this node is then not possible)")
-		doorSA    = flag.String("door-service-account", "", "namespace/name of the ServiceAccount of the agents: only a pod with it may open the door")
-		rsyncPath = flag.String("rsync", "/usr/bin/rsync", "the rsync binary that the door runs")
-		doorTemp  = flag.String("door-temp-dir", "/run/xfsprovisioner/door", "where the door puts the configuration of a session")
-		moveToken = flag.String("move-token-file", "/var/run/secrets/xfsprovisioner-move/token", "a projected ServiceAccount token with the audience xfsprovisioner-move, which this agent sends to the door of the target node when it moves a volume away")
-		once      = flag.Bool("once", false, "run one preflight on --base-path, print the result and exit (0 only when ready)")
+		node        = flag.String("node-name", os.Getenv("NODE_NAME"), "name of this node (default: $NODE_NAME)")
+		className   = flag.String("storage-class", "node-scratch", "name of the StorageClass, or several names separated by commas; their parameters are read once at start and must be the same")
+		base        = flag.String("base-path", "", "with --once only: the directory to check")
+		mountpt     = flag.String("expected-mountpoint", "", "mount point of the volume that must hold basePath; detects a stale mount view (default: not checked)")
+		minFree     = flag.Float64("min-free-percent", 10, "least free space of the file system, in percent; 0 turns the check off")
+		interval    = flag.Duration("interval", 30*time.Second, "time between full passes")
+		label       = flag.String("label", "xfsprovisioner.example/ready", "node label set to true or false")
+		devDir      = flag.String("dev-dir", "/run/xfsprovisioner", "where a block device node is made when /dev has none")
+		kubecfg     = flag.String("kubeconfig", "", "path of a kubeconfig; empty means in-cluster")
+		metrics     = flag.String("metrics-addr", ":9090", "address of /metrics, /healthz and /readyz; empty turns the server off")
+		metricsCert = flag.String("metrics-tls-cert", "", "certificate file for HTTPS on --metrics-addr; with --metrics-tls-key; both empty: plain HTTP")
+		metricsKey  = flag.String("metrics-tls-key", "", "key file for HTTPS on --metrics-addr; read again when the files change")
+		doorAddr    = flag.String("door-addr", "", "address of the door for moving a volume here, such as :8443; empty means no door (a move to this node is then not possible)")
+		doorSA      = flag.String("door-service-account", "", "namespace/name of the ServiceAccount of the agents: only a pod with it may open the door")
+		rsyncPath   = flag.String("rsync", "/usr/bin/rsync", "the rsync binary that the door runs")
+		doorTemp    = flag.String("door-temp-dir", "/run/xfsprovisioner/door", "where the door puts the configuration of a session")
+		moveToken   = flag.String("move-token-file", "/var/run/secrets/xfsprovisioner-move/token", "a projected ServiceAccount token with the audience xfsprovisioner-move, which this agent sends to the door of the target node when it moves a volume away")
+		once        = flag.Bool("once", false, "run one preflight on --base-path, print the result and exit (0 only when ready)")
 	)
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -122,10 +124,15 @@ func main() {
 	}
 
 	met := observe.NewAgent()
+	metricsTLS, err := observe.TLSFromFlags(*metricsCert, *metricsKey)
+	if err != nil {
+		log.Error("metrics TLS flags", "error", err)
+		os.Exit(1)
+	}
 	if *metrics != "" {
 		go func() {
 			h := observe.Handler(met.Reg, func() error { return met.Ready(time.Now(), 3**interval+30*time.Second) })
-			if err := observe.Serve(ctx, *metrics, h, log); err != nil {
+			if err := observe.Serve(ctx, *metrics, h, log, metricsTLS); err != nil {
 				log.Error("metrics server", "error", err)
 				stop()
 			}
