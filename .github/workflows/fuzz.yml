@@ -1,15 +1,13 @@
 # Fuzzing of every parser of input that the program does not control (internal/*/fuzz_test.go, tools/fuzz.py, which takes the same
 # flags in every repository: --seconds, --corpus, --crashes, --cache, --junit): a short run on every pull request (the shared workflow
-# fuzz-pr-go of zystem/ci; the regression inputs are replayed first; 180 seconds for all the targets together) and a long run every week (10800 seconds for all of them, 30 minutes for
-# each of the six targets). The long run moves to the shared Buildbot fuzz project, with the corpus kept on its volume, and this
-# `schedule:` goes when the first run there has passed. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
+# fuzz-pr-go of zystem/ci; the regression inputs are replayed first; 180 seconds for all the targets together). The long run
+# (10800 seconds for all the targets, with the corpus kept on a volume) is a job of the shared Buildbot fuzz project, which calls the same
+# tools/fuzz.py; its first run passed on 2026-12-21, so the `schedule:` of this file is gone. The job `fuzz` below stays for a run by hand. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
 # regression test together with the fix. Never a lower time, a skipped target or a suppression to get green.
 name: fuzz
 
 on:
   pull_request:
-  schedule:
-    - cron: "53 2 * * 3"
   workflow_dispatch:
     inputs:
       seconds:
@@ -35,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '10800' || inputs.seconds }}
+      FUZZ_SECONDS: ${{ inputs.seconds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
