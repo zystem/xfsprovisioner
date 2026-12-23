@@ -85,7 +85,7 @@ def build(version, created):
 
 
 def main_for(version, out):
-    """Write the SBOM of `version` to the file `out` (used by tools/release.py)."""
+    """Write the SBOM of `version` to the file `out` (used by tools/sbom_post.py)."""
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = build(version, created)
     out.parent.mkdir(parents=True, exist_ok=True)

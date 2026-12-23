@@ -3,7 +3,7 @@
 Kind: how-to (for the maintainer). What it makes: the images
 `ghcr.io/zystem/xfsprovisioner-agent:X.Y.Z` and `ghcr.io/zystem/xfsprovisioner-provisioner:X.Y.Z`,
 the chart `oci://ghcr.io/zystem/charts/xfsprovisioner` version `X.Y.Z`, and a GitHub release with
-the two static binaries, the chart, the SBOM and the VEX document, every one signed
+the two static binaries, the chart, the SBOM and the VEX document, every one signed (`SHA256SUMS` signed, and an attestation for each)
 ([verifying-releases.md](verifying-releases.md)).
 
 ## Steps
@@ -26,22 +26,24 @@ the two static binaries, the chart, the SBOM and the VEX document, every one sig
 
    `-s` signs with the SSH key set by `git config gpg.format ssh` and `user.signingkey`; the public key of
    the maintainer is in [verifying-releases.md](verifying-releases.md#the-tag).
-3. The workflow [../.github/workflows/release.yml](../.github/workflows/release.yml) runs the code checks,
-   the document tests, every test on a loop XFS under the race detector with the coverage minimum, and
-   then `tools/release.py` in two stages with the steps of the workflow that log in and run `docker push`
-   between them (the push is in the workflow so that the OpenSSF Scorecard check Packaging sees it). Together
-   they:
-   - checks that the tag, `Chart.yaml` and `CHANGELOG.md` agree, and stops before it pushes anything when
-     they do not;
-   - builds the two static binaries (`go build -trimpath`) and their SHA-256, builds the two `FROM scratch`
-     images (with `LICENSE`), packages the chart (with `LICENSE`), writes the SBOM (`tools/sbom.py`) and
-     copies the VEX document (`vex/xfsprovisioner.openvex.json`);
-   - pushes the images (the `docker push` steps of the workflow, after `--stage build`) and the chart
-     (`--stage finish`) with the token of the run (`packages: write` for that job only); `--stage finish`
-     reads the image digests from the registry's answer kept in the local image (`RepoDigests`);
-   - signs the images, the chart and each file with cosign (keyless), and makes the GitHub release with the
-     files and the `*.sigstore.json` bundles;
-   - the next steps make build provenance attestations for the binaries, the chart and the images.
+3. The workflow [../.github/workflows/release.yml](../.github/workflows/release.yml) has two jobs. The job `build` runs the code checks,
+   the document tests, every test on a loop XFS under the race detector with the coverage minimum, and then
+   `tools/release.py` in two stages with the steps of the workflow that log in and run `docker push` between them
+   (the push is in the workflow so that the OpenSSF Scorecard check Packaging sees it). Together they:
+   - check that the tag, `Chart.yaml` and `CHANGELOG.md` agree, and stop before anything is pushed when they do not;
+   - build the two static binaries (`go build -trimpath`), the two `FROM scratch` images (with `LICENSE`), the chart
+     archive (with `LICENSE`) and copy the VEX document (`vex/xfsprovisioner.openvex.json`) into `build/dist`;
+   - push the images (the `docker push` steps, after `--stage build`) and the chart (`--stage chart`, which reads the
+     image digests from the registry's answer kept in the local image, `RepoDigests`) with the token of the run
+     (`packages: write` for that job only), and upload `build/dist` as the artifact `dist`.
+
+   The job `release` calls the shared workflow `release-program.yml` of zystem/ci (pinned by commit hash) with the files of
+   the artifact, the digests of the two images and of the chart, and `sbom-post: tools/sbom_post.py`. It makes the SBOM
+   (syft, then `tools/sbom_post.py` writes the SBOM of `tools/sbom.py` over it), a provenance attestation and an SBOM
+   attestation for each file with its `<file>.intoto.jsonl`, `SHA256SUMS` signed with cosign, a cosign signature and a
+   provenance attestation for the images and the chart, `gh attestation verify` of all of it (a failure stops the
+   release), and the GitHub release with the notes from `CHANGELOG.md`. The level is SLSA Build L2: the files are built by
+   the job `build`, which is this project's own.
 4. **Make the three packages public once**: a package that GitHub creates is private. In the repository's
    packages (`xfsprovisioner-agent`, `xfsprovisioner-provisioner`, `charts/xfsprovisioner`) set the
    visibility to public; until then `helm` and a cluster cannot pull them without a login.
@@ -54,15 +56,15 @@ the two static binaries, the chart, the SBOM and the VEX document, every one sig
 python3 -I tools/release.py --version 0.1.0 --no-push
 ```
 
-`--no-push` builds the binaries and the images and makes the files in `build/dist`, and sends and signs
-nothing. It stops with `CHANGELOG.md has no section '## 0.1.0' with text` until step 1 is done. Needs
+`--no-push` builds the binaries and the images and makes the files in `build/dist`, and sends nothing. It stops with `CHANGELOG.md has no section '## 0.1.0' with text` until step 1 is done. Needs
 `docker`, `helm` and Go. It prints `built ghcr.io/zystem/xfsprovisioner-agent:0.1.0`, the same for the
 provisioner, `packaged xfsprovisioner-0.1.0.tgz (... bytes, with LICENSE)`, `sbom: ... (56 packages)`, the
 list of files, and `--no-push: nothing was sent, nothing was signed`.
 
-`--stage build` and `--stage finish` are the two halves that the workflow runs; `--stage all` (the default)
-does both and logs in and pushes by itself, for a person. `--stage finish` stops with `... is missing: run
---stage build first` when `build/` has no files.
+`--stage build` and `--stage chart` are the two halves that the workflow runs; `--stage all` (the default)
+does both and logs in and pushes by itself, for a person; it signs nothing and makes no GitHub release (the shared workflow does).
+`--stage chart` stops with `... is missing: run --stage build first` when `build/` has no files. The list of files no longer has
+the SBOM (`tools/sbom_post.py` writes it in the release job); `python3 -I tools/sbom_post.py FILE` writes it to a file by hand.
 
 ## What was run
 
@@ -92,3 +94,8 @@ Before the tag: no open Dependabot alert and no advisory, `code_checks.py` 4 of 
 (3 of the last 3 releases signed; it rises to 10 when the older releases leave the window).
 **Not run:** a release that names a vulnerability with a CVE (0.2.0 names GO-2026-7038, which has no CVE
 alias in the VEX document).
+**Not run (the release through the shared workflow):** a release with `release-program.yml`, the chart in `images:`, the VEX in
+`files:` and `sbom-post` replacing the SBOM together (zystem/ci ran each part on its own: the image and the chart in imagepin
+0.2.5, `sbom-post` in its own tests). `tools/release.py --version 0.2.1 --no-push` and `tools/sbom_post.py` on a file were run on
+2026-12-23 on a developer machine: the images were built, the files were `xfsprovisioner-0.2.1.tgz`, both binaries and the VEX, and
+the SBOM had 57 packages and `spdxVersion` `SPDX-2.3`. The next release is the test; a failure there stops before it is published.
