@@ -1,13 +1,43 @@
 # Verifying a release
 
 Kind: how-to (for the user). Every release file is signed **keyless** with [cosign](https://github.com/sigstore/cosign):
-there is no signing key to steal; the signature says that the file was made by the workflow
-`release.yml` of this repository at the tag. Replace `0.2.0` with the version.
+there is no signing key to steal; the signature says which workflow made it. Replace `0.2.0` with the version.
+
+## Which signer: it changes after 0.2.1
+
+| Releases | Signer of the files, the images and the chart | `cosign` identity |
+|---|---|---|
+| 0.1.0 to 0.2.1 | `release.yml` of this repository | `https://github.com/zystem/xfsprovisioner/.github/workflows/release.yml@refs/tags/vX.Y.Z` |
+| the first release after 0.2.1 | the shared workflow `release-program.yml` of [zystem/ci](https://github.com/zystem/ci), called by `release.yml` | the regular expression `^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@`, with `--certificate-github-workflow-repository zystem/xfsprovisioner` |
+
+The commands below with `release.yml` and `--repo` are for 0.2.1 and older. For a release made by the shared workflow, with the
+issuer `https://token.actions.githubusercontent.com` in both:
+
+```bash
+gh attestation verify FILE --repo zystem/xfsprovisioner \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml
+gh attestation verify oci://ghcr.io/zystem/xfsprovisioner-agent:X.Y.Z --repo zystem/xfsprovisioner \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml
+cosign verify ghcr.io/zystem/charts/xfsprovisioner:X.Y.Z \
+  --certificate-identity-regexp '^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@' \
+  --certificate-github-workflow-repository zystem/xfsprovisioner \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-identity-regexp '^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@' \
+  --certificate-github-workflow-repository zystem/xfsprovisioner \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Such a release has one `SHA256SUMS` signed with a bundle (`SHA256SUMS.sigstore.json`) instead of a `.sigstore.json` and a `.sha256` for each
+file, one SPDX SBOM named `xfsprovisioner-vX.Y.Z.spdx.json`, and `<file>.intoto.jsonl` for each file. **Not run:** every command of this
+section: no release has been made by the shared workflow yet, and the first one is the test (zystem/ci ran image, chart, and the SBOM script
+each on its own, not together).
 
 ## Build provenance, and the level that is claimed
 
 Every released file (both binaries, the chart archive) and both images have a signed build provenance made by GitHub artifact
-attestations (`actions/attest-build-provenance` in the same job that built them). **The level claimed is SLSA Build L2**: the build
+attestations (`actions/attest-build-provenance`: in the job that built them up to 0.2.1, in the shared workflow `release-program.yml` after that). **The level claimed is SLSA Build L2**: the build
 runs in a hosted service and the provenance is signed by that service, not by a step of this project. **Build L3 is not claimed**: it needs
 the build in a reusable workflow that the project's own steps cannot change, and that was not set up or checked.
 
@@ -23,9 +53,8 @@ exit=0
 It prints nothing when the check passes (run on 2026-12-16 on 0.2.0: no output, exit code 0) and a message and a non-zero exit code when it does not.
 For a file, `gh attestation verify <file> --repo zystem/xfsprovisioner`; with the bundle that comes with the release as
 `<file>.intoto.jsonl` and no call to GitHub's API for the attestation: `gh attestation verify <file> --repo zystem/xfsprovisioner --bundle <file>.intoto.jsonl`.
-From the next release the release job itself runs these commands (`tools/release_provenance.py`) on its own files and images and fails if one fails,
-and puts the bundles up as release assets. **Not run:** that step and the bundles, since no release has been made with them yet; the first release that has them
-is the test.
+The release job of 0.2.1 and older did not run these commands itself. The shared workflow does (`gh attestation verify` of every file and image,
+and it stops the release when one fails) and puts the bundles up as release assets; see the section above.
 
 ## The images
 
