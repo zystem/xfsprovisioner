@@ -94,8 +94,9 @@ Before the tag: no open Dependabot alert and no advisory, `code_checks.py` 4 of 
 (3 of the last 3 releases signed; it rises to 10 when the older releases leave the window).
 **Not run:** a release that names a vulnerability with a CVE (0.2.0 names GO-2026-7038, which has no CVE
 alias in the VEX document).
-**Not run (the release through the shared workflow):** a release with `release-program.yml`, the chart in `images:`, the VEX in
-`files:` and `sbom-post` replacing the SBOM together (zystem/ci ran each part on its own: the image and the chart in imagepin
-0.2.5, `sbom-post` in its own tests). `tools/release.py --version 0.2.1 --no-push` and `tools/sbom_post.py` on a file were run on
-2026-12-23 on a developer machine: the images were built, the files were `xfsprovisioner-0.2.1.tgz`, both binaries and the VEX, and
-the SBOM had 57 packages and `spdxVersion` `SPDX-2.3`. The next release is the test; a failure there stops before it is published.
+**2026-12-24, the release 0.2.2** (tag `v0.2.2` on `75ca095`, signed with the same key; `git tag -v`: good signature). The first release through
+the shared workflow `release-program.yml` of zystem/ci v0.1.2, with the chart in `images:`, the VEX document in `files:` and `sbom-post` replacing the
+SBOM: the run (51644972647) passed at the first try, every job (`build`, `plan`, the three `sign` jobs and `sign, verify, publish`); the release has 11 assets.
+The checks of [verifying-releases.md](verifying-releases.md) were run on it and passed, except those it lists as not run. Before the tag: no open
+Dependabot alert, `code_checks.py` 5 of 5, doc tests 10 of 10, `tools/release.py --version 0.2.2 --no-push`.
+**Not run:** a release that names a vulnerability with a CVE; SLSA Build L3 (the files are built by this project's own job: L2).

@@ -52,7 +52,7 @@ Look at what would be made, without changing anything:
 
 ```bash
 helm upgrade --install xfsprovisioner oci://ghcr.io/zystem/charts/xfsprovisioner \
-  --version 0.2.1 --namespace xfsprovisioner --create-namespace \
+  --version 0.2.2 --namespace xfsprovisioner --create-namespace \
   --set agent.hostPath=/var/mnt/logs \
   --set storageClass.parameters.basePath=/var/mnt/logs/scratch \
   --dry-run
