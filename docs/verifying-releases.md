@@ -16,6 +16,8 @@ issuer `https://token.actions.githubusercontent.com` in both:
 ```bash
 gh attestation verify FILE --repo zystem/xfsprovisioner \
   --signer-workflow zystem/ci/.github/workflows/release-program.yml
+gh attestation verify FILE --repo zystem/xfsprovisioner --bundle FILE.intoto.jsonl \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml
 gh attestation verify oci://ghcr.io/zystem/xfsprovisioner-agent:X.Y.Z --repo zystem/xfsprovisioner \
   --signer-workflow zystem/ci/.github/workflows/release-program.yml
 cosign verify ghcr.io/zystem/charts/xfsprovisioner:X.Y.Z \
@@ -30,9 +32,20 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 Such a release has one `SHA256SUMS` signed with a bundle (`SHA256SUMS.sigstore.json`) instead of a `.sigstore.json` and a `.sha256` for each
-file, one SPDX SBOM named `xfsprovisioner-vX.Y.Z.spdx.json`, and `<file>.intoto.jsonl` for each file. **Not run:** every command of this
-section: no release has been made by the shared workflow yet, and the first one is the test (zystem/ci ran image, chart, and the SBOM script
-each on its own, not together).
+file, one SPDX SBOM named `xfsprovisioner-vX.Y.Z.spdx.json`, and `<file>.intoto.jsonl` for each file. **With `--bundle` the option
+`--signer-workflow` is needed:** without it `gh` stopped with `Error: verifying with issuer "sigstore.dev"` (run on 2026-12-24 on 0.2.2).
+The same commands for 0.2.1 and older, with `release.yml`, are below.
+
+**Run on 0.2.2 (2026-12-24)**, from a machine with no login to ghcr: `cosign verify-blob` of `SHA256SUMS` with its bundle and the identity of
+`release-program.yml`: `Verified OK`; `sha256sum --check --ignore-missing SHA256SUMS` of the agent binary: OK; `gh attestation verify` of the agent
+binary, the chart `.tgz` and the VEX document with `--signer-workflow`: exit code 0 each; the same with `--bundle <file>.intoto.jsonl` and no `gh`
+login (an empty `GH_CONFIG_DIR`, no token): exit code 0 each; `cosign verify` of both images and of the chart with the identity regular expression: exit
+code 0 each; `gh attestation verify oci://ghcr.io/zystem/xfsprovisioner-agent:0.2.2`: exit code 0; the three packages answer an anonymous request
+(HTTP 200) and `helm pull oci://ghcr.io/zystem/charts/xfsprovisioner --version 0.2.2` with no login worked (`version` and `appVersion` 0.2.2, with
+`LICENSE`); the SBOM is SPDX 2.3 with 57 packages, made by `tools/sbom.py`. The release has 11 assets: `SHA256SUMS`, `SHA256SUMS.sigstore.json`, the
+agent and provisioner binaries, the chart, the VEX document, the SBOM, and four `.intoto.jsonl`. **Not run on 0.2.2:** the VEX and SBOM
+attestations by `gh attestation verify` with a predicate type, `git tag -v` from a clean machine (run on this one: Good signature), a rebuild from the tag,
+an installation of 0.2.2 in a cluster.
 
 ## Build provenance, and the level that is claimed
 
