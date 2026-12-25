@@ -1,6 +1,6 @@
 # The agent image: the static binary, the static rsync for moving a volume, and nothing
 # else (no shell, no package manager).
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS rsync
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS rsync
 RUN ["apk", "add", "--no-cache", "build-base", "python3", "perl", "acl-dev", "acl-static", "attr-dev", "popt-dev", "popt-static", "zlib-dev", "zlib-static"]
 COPY tools/build_rsync.py /build_rsync.py
 RUN ["python3", "-I", "/build_rsync.py", "--out", "/out"]
