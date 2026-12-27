@@ -1,8 +1,8 @@
 # Fuzzing of every parser of input that the program does not control (internal/*/fuzz_test.go, tools/fuzz.py, which takes the same
 # flags in every repository: --seconds, --corpus, --crashes, --cache, --junit): a short run on every pull request (the shared workflow
 # fuzz-pr-go of zystem/ci; the regression inputs are replayed first; 180 seconds for all the targets together). The long run
-# (10800 seconds for all the targets, with the corpus kept on a volume) is a job of the shared Buildbot fuzz project, which calls the same
-# tools/fuzz.py; its first run passed on 2026-12-21, so the `schedule:` of this file is gone. The job `fuzz` below stays for a run by hand. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
+# (10800 seconds for all the targets, with the corpus kept on a volume) is a weekly job of CiNim (it ran on the shared Buildbot fuzz project before), which calls the same
+# tools/fuzz.py; its first run passed on 2026-12-21 on Buildbot and the first weekly run on CiNim on 2026-12-27, so the `schedule:` of this file is gone. The job `fuzz` below stays for a run by hand. A crash is a fault: its input is in the artifact, goes into testdata/fuzz/ of its package as a
 # regression test together with the fix. Never a lower time, a skipped target or a suppression to get green.
 name: fuzz
 
