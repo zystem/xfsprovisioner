@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The shared workflows of `zystem/ci` are pinned to v0.1.3 (`65abc5d0d9ff159c28c8cafa42d6d30c6a44d706`) instead of v0.1.2 in `scorecard`, `dco`, `go-checks`, `fuzz` and `release`; the new inputs of v0.1.3 are off or empty by default and are not used here. Not run: a release through v0.1.3 (the next release is its first run); the pull-request checks are the first run of the other four.
+
 ## 0.2.2 - 2026-12-24
 
 ### Added
