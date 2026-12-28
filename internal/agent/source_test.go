@@ -355,3 +355,22 @@ func TestSourceKeepsTheRenamedDirectoryWhileTheProvisionerSwitches(t *testing.T)
 		}
 	}
 }
+
+// The source side leaves a move of another class alone too (see TestAMoveOfAnotherClassIsLeftAlone).
+func TestSourceLeavesAMoveOfAnotherClassAlone(t *testing.T) {
+	pv := leavingPV("copying")
+	pv.Spec.StorageClassName = "another-class"
+	pv.Spec.Local.Path = "/other/base/mv"
+	a, _, cs, p, _ := sourceSetup(pv, true)
+	res := syncPV(a, cs, t)
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors for a PV of another class: %v", res.Errors)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if p.count() != 0 {
+		t.Fatal("it sent data of a volume of another class")
+	}
+	if getPV(t, cs).Annotations[api.AnnMoveError] != "" {
+		t.Error("move-error was written on a PV of another class")
+	}
+}
