@@ -25,7 +25,9 @@ import (
 // movingHere says whether pv is a volume that is being moved to this node: the provisioner accepted
 // the move (move-target) and has not switched yet.
 func (a *Agent) movingHere(pv *corev1.PersistentVolume) bool {
-	if pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName || pv.DeletionTimestamp != nil || pv.Spec.Local == nil {
+	// Only the classes this agent serves: a PV of another class (another installation, with another
+	// base path, in the same cluster) is none of its business, as in Mine.
+	if !a.serves(pv.Spec.StorageClassName) || pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName || pv.DeletionTimestamp != nil || pv.Spec.Local == nil {
 		return false
 	}
 	if pv.Annotations[api.AnnMoveTarget] != a.Node || pv.Annotations[api.AnnNode] == a.Node || pv.Annotations[api.AnnNode] == "" {

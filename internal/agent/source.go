@@ -54,7 +54,8 @@ type sourceState struct {
 // movingAway says whether pv is a volume of this node that is being moved to another node and has not
 // been switched yet.
 func (a *Agent) movingAway(pv *corev1.PersistentVolume) bool {
-	if pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName || pv.DeletionTimestamp != nil || pv.Spec.Local == nil {
+	// Only the classes this agent serves, as in Mine and movingHere.
+	if !a.serves(pv.Spec.StorageClassName) || pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName || pv.DeletionTimestamp != nil || pv.Spec.Local == nil {
 		return false
 	}
 	to := pv.Annotations[api.AnnMoveTarget]

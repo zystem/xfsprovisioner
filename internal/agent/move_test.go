@@ -270,3 +270,24 @@ func TestStaleIncomingDirectoryOfACancelledMoveIsMadeAgain(t *testing.T) {
 		t.Errorf("annotations: %v", got.Annotations)
 	}
 }
+
+// A PV of another class, with another base path (another installation in the same cluster), is
+// none of this agent's business: no directory, no error, nothing written on the PV. It was found on
+// 2026-12-28, when the agents of the installed release failed the moves of the end-to-end test.
+func TestAMoveOfAnotherClassIsLeftAlone(t *testing.T) {
+	pv := movingPV("copying")
+	pv.Spec.StorageClassName = "another-class"
+	pv.Spec.Local.Path = "/other/base/" + incomingDir
+	a, fv, cs, _ := setup(pv, pvcOf(incomingDir, "1048576"))
+	res := a.SyncAll(context.Background(), []*corev1.PersistentVolume{pv})
+	if len(res.Errors) != 0 {
+		t.Fatalf("errors for a PV of another class: %v", res.Errors)
+	}
+	if len(fv.dirs) != 0 {
+		t.Fatalf("a directory was made: %v", fv.dirs)
+	}
+	got, _ := cs.CoreV1().PersistentVolumes().Get(context.Background(), pv.Name, metav1.GetOptions{})
+	if got.Annotations[api.AnnMoveError] != "" || got.Annotations[api.AnnMoveIncoming] != "" {
+		t.Errorf("the PV of another class was written to: %v", got.Annotations)
+	}
+}

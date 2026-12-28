@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The agent handled the moves of a volume of any storage class: `movingHere` (the target side) and `movingAway` (the source side) did not check the class, as `Mine` does. With two installations in one cluster, or any PV of another class that carries the same `provisioned-by`, an agent checked the path of a foreign volume against its own base path, wrote `move-error` on it and failed its move. Found on 2026-12-28: the 8 move cases of the end-to-end test failed on a cluster where a release was installed (`path /var/mnt/logs/e2e/... is not directly under /var/mnt/logs/scratch`), the same 8 in a second run. Two unit tests; both fail without the fix. Not run: the end-to-end test with the fixed agents installed in the cluster (needs a release with the fix); the file system tests on this machine (no XFS: they run in the job `loop-xfs`).
+
 ### Changed
 
 - The list of signers of a release tag in `docs/verifying-releases.md` has the key of the second maintainer (`Juliesergienko`), with the principal `*`. Not run: a tag signed with it, and `git tag -v` with the new list.
