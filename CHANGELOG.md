@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The list of signers of a release tag in `docs/verifying-releases.md` has the key of the second maintainer (`Juliesergienko`), with the principal `*`. Not run: a tag signed with it, and `git tag -v` with the new list.
 - `docs/testing.md` and `fuzz.yml` say that the weekly long fuzz run is a job of CiNim (it was on Buildbot), with the result of its first run on 2026-12-27. Not run: a second run on CiNim.
 - The shared workflows of `zystem/ci` are pinned to v0.1.3 (`65abc5d0d9ff159c28c8cafa42d6d30c6a44d706`) instead of v0.1.2 in `scorecard`, `dco`, `go-checks`, `fuzz` and `release`; the new inputs of v0.1.3 are off or empty by default and are not used here. Not run: a release through v0.1.3 (the next release is its first run); the pull-request checks are the first run of the other four.
 

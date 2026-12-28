@@ -106,13 +106,17 @@ signature is what proves the origin. The same for the provisioner binary, the ch
 
 ## The tag
 
-The tag `v0.2.0` is a signed annotated tag. The public key of the maintainer (`zystem`):
+The tag `v0.2.0` is a signed annotated tag. The public keys that may sign a tag are those of the two maintainers: `zystem`
+(the owner) and `Juliesergienko` (the second maintainer). The principal `*` of the second line matches any identity, so the
+check is of the key only. No tag has been signed with the second key yet, and it has not been checked with `git tag -v`: the
+first tag she signs must be verified before it is relied on.
 
 ```
 zystem@users.noreply.github.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPp5WWSw0xFjlzPEtln90NY8dc7MUvkun/14yTINPM/
+* namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
 ```
 
-Save that line as `allowed_signers`, then:
+Save those lines as `allowed_signers`, then:
 
 ```bash
 git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=allowed_signers tag -v v0.2.0
