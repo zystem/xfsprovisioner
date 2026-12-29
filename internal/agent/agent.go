@@ -448,7 +448,8 @@ func (a *Agent) rollbackCopies(pvs []*corev1.PersistentVolume) map[string]string
 }
 
 func (a *Agent) keeps(pv *corev1.PersistentVolume) (holder, uid string) {
-	if pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName {
+	// Only the classes this agent serves, as in Mine, movingHere and movingAway.
+	if !a.serves(pv.Spec.StorageClassName) || pv.Annotations[api.AnnProvisionedBy] != api.ProvisionerName {
 		return "", ""
 	}
 	node, _, uid, ok := api.ParseMovedFrom(pv.Annotations[api.AnnMovedFrom])
