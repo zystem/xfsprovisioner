@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- A push of a move that was cut (the agent of the source node killed in the middle of a pass) could never finish when the partial file and a second copy of it did not fit in the quota of the volume: rsync was run with `--partial` and without `--inplace`, so a new run wrote a second temporary file next to the partial one. Found on 2026-12-29: the end-to-end case "the agent of the source node is killed while it sends a pass" failed on 0.2.2 and 0.2.3 with `No space left on device` on a node with 7.6 GB free (volume 400 Mi, file 300 MB, partial file 200 MB, six runs in a row). `SPEC.md` had tested the resume with `--partial --inplace`; the code did not have `--inplace`. The push now has it, and the test of the arguments pins it. Checked here: with rsync 3.2.7 a resume without `--inplace` makes a second temporary file and with it does not. Not run: the end-to-end case with the fix (needs the agent built from this change in the cluster).
+
 ## 0.2.3 - 2026-12-29
 
 ### Fixed
