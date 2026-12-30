@@ -30,6 +30,7 @@ BASE = "/var/mnt/logs/e2e"
 # wants the same parameters in every class it serves).
 MOVE_BANDWIDTH = "20Mi"
 BIG = 300_000_000
+QUOTA = 400 * 1024 * 1024  # the size annotation of the volumes of the restart cases
 MOUNT = "/var/mnt/logs"
 MIB = 1 << 20
 DOOR_PORT = 18443
@@ -903,8 +904,9 @@ def restart_scenarios(k, nodes, rep, state):
         k.kc("-n", NS, "annotate", "pvc", name, f"{GROUP}/move-to={dst}", "--overwrite")
         who = dst if victim == "target" else src
         if trigger == "pass" and victim == "source":
-            # The cut must fall into the middle of the file: the target holds between a quarter and two thirds of it.
-            k.wait_for("the target holds a part of the file", lambda: BIG // 4 < on_target() < BIG * 2 // 3, timeout=120, every=0.1)
+            # The cut must leave so much that a second copy of the file does not fit in the quota (QUOTA - BIG is
+            # 119 MB): the target holds between a half and four fifths of the file.
+            k.wait_for("the target holds a part of the file", lambda: BIG // 2 < on_target() < BIG * 4 // 5, timeout=120, every=0.1)
         elif trigger == "pass":
             k.wait_for("a push has begun", lambda: count(dst, "door: session") > sessions, timeout=90, every=0.2)
         else:
@@ -918,7 +920,8 @@ def restart_scenarios(k, nodes, rep, state):
         if victim == "source" and trigger == "pass":
             left = on_target()
             print(f"  evidence {tag}: bytes of the file on the target after the kill: {left} of {BIG}", flush=True)
-            assert 0 < left < BIG, f"the kill did not cut the push in the middle of the file ({left} of {BIG} bytes): the case proves nothing"
+            assert QUOTA - BIG < left < BIG, (f"the kill left {left} of {BIG} bytes, not more than {QUOTA - BIG}: a second copy of the file "
+                                              "would fit in the quota, the case proves nothing")
         start_agent(k, who, state["tmp"], procs)
         if victim == "target" and trigger == "pass":
             k.wait_for("the push that was cut shows as a failure", lambda: count(src, "push of a volume failed") > failed_before, timeout=60)
