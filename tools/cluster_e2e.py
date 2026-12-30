@@ -26,6 +26,11 @@ CLASS = "xfsp-e2e"
 PINNED = "xfsp-e2e-pinned"
 GROUP = "xfsprovisioner.example"
 BASE = "/var/mnt/logs/e2e"
+# A pass of the 300 MB file lasts about 15 s, so that a kill can be put into the middle of the file (the agent
+# wants the same parameters in every class it serves).
+MOVE_BANDWIDTH = "20Mi"
+BIG = 300_000_000
+QUOTA = 400 * 1024 * 1024  # the size annotation of the volumes of the restart cases
 MOUNT = "/var/mnt/logs"
 MIB = 1 << 20
 DOOR_PORT = 18443
@@ -235,10 +240,12 @@ def setup(k, nodes, tmp, procs, rep):
          "subjects": [{"kind": "ServiceAccount", "name": "xfsp", "namespace": NS}]},
         {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": CLASS},
          "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "Immediate", "reclaimPolicy": "Delete",
-         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h"}},
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h",
+                        "moveBandwidth": MOVE_BANDWIDTH}},
         {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": PINNED},
          "provisioner": f"{GROUP}/node-local", "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete",
-         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h"}},
+         "parameters": {"basePath": BASE, "ackWait": "10s", "orphanTTL": "10m", "rollbackTTL": "10m", "maxFileAge": "1h",
+                        "moveBandwidth": MOVE_BANDWIDTH}},
     )
     for n in nodes:
         k.apply(pod(f"agent-{n}", node=n, privileged=True, host_mount=True, door=True))
@@ -881,13 +888,26 @@ def restart_scenarios(k, nodes, rep, state):
         src = k.get("-n", NS, "pod", f"{name}-1")["spec"]["nodeName"]
         dst = [n for n in nodes if n != src][-1]
         pv = k.get("-n", NS, "pvc", name)["spec"]["volumeName"]
+
+        def on_target():
+            """Bytes that the incoming directory on dst holds now: the file and the temporary files of rsync."""
+            dirs = [x for x in k.kc("-n", NS, "exec", f"agent-{dst}", "--", "ls", BASE, check=False).stdout.split() if f"_{name}_" in x]
+            if not dirs:
+                return 0
+            out = k.kc("-n", NS, "exec", f"agent-{dst}", "--", "ls", "-la", f"{BASE}/{dirs[0]}", check=False).stdout
+            return sum(int(f[4]) for f in (line.split() for line in out.splitlines()) if len(f) >= 8 and f[0].startswith("-"))
+
         sessions = count(dst, "door: session")
         renamed = count(src, "volume renamed")
         pushed0 = count(src, "pushed a volume")
         final0 = count(src, "final=true")
         k.kc("-n", NS, "annotate", "pvc", name, f"{GROUP}/move-to={dst}", "--overwrite")
         who = dst if victim == "target" else src
-        if trigger == "pass":
+        if trigger == "pass" and victim == "source":
+            # The cut must leave so much that a second copy of the file does not fit in the quota (QUOTA - BIG is
+            # 119 MB): the target holds between a half and four fifths of the file.
+            k.wait_for("the target holds a part of the file", lambda: BIG // 2 < on_target() < BIG * 4 // 5, timeout=120, every=0.1)
+        elif trigger == "pass":
             k.wait_for("a push has begun", lambda: count(dst, "door: session") > sessions, timeout=90, every=0.2)
         else:
             k.wait_for("the pass of the running pod is done", lambda: pa("move-state") == "ready-to-stop", timeout=180)
@@ -897,6 +917,11 @@ def restart_scenarios(k, nodes, rep, state):
         pushed_before = count(src, "pushed a volume")
         final_before = count(src, "final=true")
         kill_agent(k, who, procs)
+        if victim == "source" and trigger == "pass":
+            left = on_target()
+            print(f"  evidence {tag}: bytes of the file on the target after the kill: {left} of {BIG}", flush=True)
+            assert QUOTA - BIG < left < BIG, (f"the kill left {left} of {BIG} bytes, not more than {QUOTA - BIG}: a second copy of the file "
+                                              "would fit in the quota, the case proves nothing")
         start_agent(k, who, state["tmp"], procs)
         if victim == "target" and trigger == "pass":
             k.wait_for("the push that was cut shows as a failure", lambda: count(src, "push of a volume failed") > failed_before, timeout=60)

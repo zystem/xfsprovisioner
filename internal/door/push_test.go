@@ -23,7 +23,7 @@ func TestPushArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-aHAXS", "--numeric-ids", "--delete", "--partial", "--stats", "--filter=-x user.xfsprovisioner.*", "--rsh=/app rsh",
+	want := []string{"-aHAXS", "--numeric-ids", "--delete", "--partial", "--inplace", "--stats", "--filter=-x user.xfsprovisioner.*", "--rsh=/app rsh",
 		"--", "/data/vols/x/", "node::move/"}
 	if strings.Join(got, "\x1f") != strings.Join(want, "\x1f") {
 		t.Fatalf("args:\n got %q\nwant %q", got, want)

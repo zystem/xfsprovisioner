@@ -39,7 +39,10 @@ func (c PushConfig) Args() ([]string, error) {
 	case strings.HasPrefix(c.Src, "-") || !strings.HasPrefix(c.Src, "/"):
 		return nil, fmt.Errorf("the source %q is not an absolute path", c.Src)
 	}
-	args := []string{"-aHAXS", "--numeric-ids", "--delete", "--partial", "--stats",
+	// --inplace with --partial: a run that goes on after a cut writes into the file that the cut left. Without
+	// it rsync writes a second copy next to the partial one, and the volume's quota (the size of the volume)
+	// must hold both: a cut at 200 MB of a 300 MB file in a 400 MiB volume never finished (found on 2026-12-29).
+	args := []string{"-aHAXS", "--numeric-ids", "--delete", "--partial", "--inplace", "--stats",
 		// The marker of the directory is ours and is never sent (the module drops it on the other side too).
 		"--filter=-x user.xfsprovisioner.*",
 		"--rsh=" + c.Self + " rsh"}

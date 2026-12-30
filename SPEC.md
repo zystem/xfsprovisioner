@@ -549,7 +549,7 @@ of `basePath` (not `basePath` itself) with `mountPropagation: HostToContainer`.
   and `CAP_MKNOD` for the daemon (the spike ran privileged; the smallest set is not
   worked out). It starts the daemon with an argument list and waits for it with
   `StdinPipe` (see 4.4), and kills it when the connection ends.
-- **Options.** `-aHAXS --numeric-ids --delete --partial --stats` and the filter `-x user.xfsprovisioner.*`
+- **Options.** `-aHAXS --numeric-ids --delete --partial --inplace --stats` and the filter `-x user.xfsprovisioner.*`
   on the sender (the receiver has it in its module too), `--checksum` on the last pass and `--bwlimit`
   from `moveBandwidth` (in KiB/s, at least 1). Built by `door.Push` as an argument list, with the door's
   address, pin, token file and volume in the environment of rsync for `agent rsh`.
