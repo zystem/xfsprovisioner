@@ -291,3 +291,64 @@ func TestAMoveOfAnotherClassIsLeftAlone(t *testing.T) {
 		t.Errorf("the PV of another class was written to: %v", got.Annotations)
 	}
 }
+
+// Another installation of the add-on in the same cluster has its own class and base path. Whatever
+// state its volumes are in, this agent does not touch them: no error, no directory, no write on the PV,
+// no copy it would keep. The cases are the states that the agent has code for (a plain volume, the
+// target and the source of a move, a rollback copy, a released volume).
+func TestVolumesOfAnotherClassAreLeftAloneInEveryState(t *testing.T) {
+	other := func(mod func(pv *corev1.PersistentVolume)) *corev1.PersistentVolume {
+		pv := pvOf("x", "x", "1048576")
+		pv.Spec.StorageClassName = "another-class"
+		pv.Spec.Local.Path = "/other/base/x"
+		pv.Annotations[api.AnnNode] = "n1"
+		mod(pv)
+		return pv
+	}
+	cases := map[string]*corev1.PersistentVolume{
+		"pinned to this node": other(func(*corev1.PersistentVolume) {}),
+		"floating":            other(func(pv *corev1.PersistentVolume) { delete(pv.Annotations, api.AnnNode) }),
+		"target of a move": other(func(pv *corev1.PersistentVolume) {
+			pv.Annotations[api.AnnNode], pv.Annotations[api.AnnMoveTarget], pv.Annotations[api.AnnMoveState] = "n2", "n1", "copying"
+		}),
+		"source of a move": other(func(pv *corev1.PersistentVolume) {
+			pv.Annotations[api.AnnMoveTarget], pv.Annotations[api.AnnMoveState] = "n2", "final-copy"
+		}),
+		"rollback copy on this node": other(func(pv *corev1.PersistentVolume) {
+			pv.Annotations[api.AnnNode] = "n2"
+			pv.Annotations[api.AnnMovedFrom] = "n1:x:old-uid"
+		}),
+		"released": other(func(pv *corev1.PersistentVolume) { pv.Status.Phase = corev1.VolumeReleased }),
+	}
+	for name, pv := range cases {
+		t.Run(name, func(t *testing.T) {
+			before := map[string]string{}
+			for k, v := range pv.Annotations {
+				before[k] = v
+			}
+			a, fv, cs, rec := setup(pv, pvcOf("x", "1048576"))
+			res := a.SyncAll(context.Background(), []*corev1.PersistentVolume{pv})
+			if len(res.Errors) != 0 {
+				t.Errorf("errors: %v", res.Errors)
+			}
+			if len(fv.dirs) != 0 {
+				t.Errorf("a directory was made: %v", fv.dirs)
+			}
+			if len(rec.Events) != 0 {
+				t.Errorf("an event was sent: %s", <-rec.Events)
+			}
+			got, _ := cs.CoreV1().PersistentVolumes().Get(context.Background(), pv.Name, metav1.GetOptions{})
+			if len(got.Annotations) != len(before) {
+				t.Errorf("annotations changed: %v, was %v", got.Annotations, before)
+			}
+			for k, v := range before {
+				if got.Annotations[k] != v {
+					t.Errorf("annotation %s changed: %q, was %q", k, got.Annotations[k], v)
+				}
+			}
+			if kept := a.rollbackCopies([]*corev1.PersistentVolume{pv}); len(kept) != 0 {
+				t.Errorf("a copy of another class is kept: %v", kept)
+			}
+		})
+	}
+}
