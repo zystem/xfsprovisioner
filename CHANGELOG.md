@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The agent kept the rollback copy of a volume of another storage class: `keeps` did not check the class, as `Mine`, `movingHere` and `movingAway` do. The effect was small (a directory of its own that no PV of its class names was spared from removal only if a foreign PV named it), but it was the same fault as in 0.2.3. Found by a new test that runs every state of a volume of another class through the agent (a plain and a floating volume, the target and the source of a move, a rollback copy, a released volume): only the rollback copy failed. Without the fix the test fails. Not run: the file system tests on this machine (no XFS: they run in the job `loop-xfs`).
+
 ## 0.2.3 - 2026-12-29
 
 ### Fixed
