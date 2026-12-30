@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+## 0.2.4 - 2026-12-30
+
 ### Fixed
 
 - The agent kept the rollback copy of a volume of another storage class: `keeps` did not check the class, as `Mine`, `movingHere` and `movingAway` do. The effect was small (a directory of its own that no PV of its class names was spared from removal only if a foreign PV named it), but it was the same fault as in 0.2.3. Found by a new test that runs every state of a volume of another class through the agent (a plain and a floating volume, the target and the source of a move, a rollback copy, a released volume): only the rollback copy failed. Without the fix the test fails. Not run: the file system tests on this machine (no XFS: they run in the job `loop-xfs`).
-
 - A push of a move that was cut (the agent of the source node killed in the middle of a pass) could never finish when the partial file and a second copy of it did not fit in the quota of the volume: rsync was run with `--partial` and without `--inplace`, so a new run wrote a second temporary file next to the partial one. Found on 2026-12-29: the end-to-end case "the agent of the source node is killed while it sends a pass" failed on 0.2.2 and 0.2.3 with `No space left on device` on a node with 7.6 GB free (volume 400 Mi, file 300 MB, partial file 200 MB, six runs in a row). `SPEC.md` had tested the resume with `--partial --inplace`; the code did not have `--inplace`. The push now has it, and the test of the arguments pins it. Checked here: with rsync 3.2.7 a resume without `--inplace` makes a second temporary file and with it does not. Not run: the end-to-end case with the fix (needs the agent built from this change in the cluster).
+
+### Changed
+
+- `tools/cluster_e2e.py`: the case "the agent of the source node is killed while it sends a pass" cuts the push where a second copy of the file does not fit in the quota (between a half and four fifths of the 300 MB file) and fails when it did not; the classes of the test have `moveBandwidth=20Mi`, so a pass lasts about 15 s. Checked on 2026-12-30 on `admin@home`: without `--inplace` the case fails (178 MB left on the target, `No space left on device`), with it it passes (181 MB left).
 
 ## 0.2.3 - 2026-12-29
 
