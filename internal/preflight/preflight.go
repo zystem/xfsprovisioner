@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -104,7 +105,11 @@ func Check(c Config) Result {
 	size := sf.Blocks * uint64(sf.Bsize)
 	free := sf.Bavail * uint64(sf.Bsize)
 	res := Result{Reason: OK, Dev: dev, Size: size, Free: free}
-	if err := probe(c.Base, dev); err != nil {
+	lockDir := c.Base
+	if c.ExpectedMountpoint != "" {
+		lockDir = c.ExpectedMountpoint // the folder that agents of other installations on this node also see
+	}
+	if err := probeLocked(lockDir, c.Base, dev); err != nil {
 		r := ProbeFail
 		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EACCES) {
 			r = QuotaPerm
@@ -141,6 +146,54 @@ func enforcesProjectQuota(m mountinfo.Mount) bool {
 }
 
 const probeLimit = 1 << 20 // 1 MiB
+
+// probeLockName is the lock file that keeps two probes on one file system from running together.
+const probeLockName = ".xfsprovisioner-probe.lock"
+
+// probeLockWait is how long a probe waits for the probe of another process. A probe takes a fraction of a second.
+const probeLockWait = 30 * time.Second
+
+// probeLocked runs probe while holding an exclusive flock on a file in lockDir.
+//
+// The probe uses one project ID (volume.ProbeProject) and one limit for the whole file system, so two probes that
+// run together (the agents of two installations on a node, each with its own base path) spoil each other: one sees
+// ENOSPC when it creates its file because the other's data counts against the limit, and the other sees its 2 MiB
+// written because the first has set the limit back to 0. Either one then made the node not ready (found by the
+// e2e of 0.2.4, where the test agents probed every 5 s beside the installed ones). The lock is released by the
+// kernel when the process ends, so a killed agent does not block the others. The lock works for the processes that
+// see the same lockDir; agents that share no folder on the file system are not covered.
+func probeLocked(lockDir, base, dev string) error {
+	return withProbeLock(lockDir, probeLockWait, func() error { return probe(base, dev) })
+}
+
+// withProbeLock runs fn while holding the flock of probeLockName in lockDir, waiting at most wait for it.
+func withProbeLock(lockDir string, wait time.Duration, fn func() error) error {
+	root, err := os.OpenRoot(lockDir)
+	if err != nil {
+		return fmt.Errorf("probe lock: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(probeLockName, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("probe lock: %w", err)
+	}
+	defer func() { _ = f.Close() }() // closing releases the lock
+	deadline := time.Now().Add(wait)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			return fmt.Errorf("probe lock: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("probe lock: another probe held %s for %s", f.Name(), wait)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fn()
+}
 
 // probe makes a directory with a 1 MiB limit, checks that 2 MiB are refused
 // with ENOSPC, and removes it. It proves that the quota is enforced, not only

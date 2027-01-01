@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zystem/xfsprovisioner/internal/mountinfo"
 )
@@ -81,5 +84,69 @@ func TestRemoveProbeLeftoversRemovesEveryProbeDirectory(t *testing.T) {
 	left, _ := os.ReadDir(dir)
 	if len(left) != 1 || left[0].Name() != "volume-a" {
 		t.Fatalf("left: %v", left)
+	}
+}
+
+// Two probes that run together spoil each other (one project ID, one limit): the lock lets one run at a time.
+func TestProbeLockRunsOneProbeAtATime(t *testing.T) {
+	dir := t.TempDir()
+	var running, most, runs atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := withProbeLock(dir, 10*time.Second, func() error {
+				n := running.Add(1)
+				for {
+					m := most.Load()
+					if n <= m || most.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+				running.Add(-1)
+				runs.Add(1)
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if runs.Load() != 8 || most.Load() != 1 {
+		t.Fatalf("runs %d (want 8), most at once %d (want 1)", runs.Load(), most.Load())
+	}
+}
+
+// A probe that cannot get the lock in time fails with the reason; it does not run beside the other probe.
+func TestProbeLockGivesUpAfterTheWait(t *testing.T) {
+	dir := t.TempDir()
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- withProbeLock(dir, 10*time.Second, func() error { close(inside); <-release; return nil })
+	}()
+	<-inside
+	ran := false
+	err := withProbeLock(dir, 200*time.Millisecond, func() error { ran = true; return nil })
+	close(release)
+	if e := <-done; e != nil {
+		t.Fatal(e)
+	}
+	if err == nil || !strings.Contains(err.Error(), "probe lock: another probe held") || ran {
+		t.Fatalf("err %v, ran %v", err, ran)
+	}
+	// After the holder ends the lock is free again.
+	if err := withProbeLock(dir, time.Second, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProbeLockFileNameIsNotAProbeDirectory(t *testing.T) {
+	if strings.HasPrefix(probeLockName, probePrefix) {
+		t.Fatalf("%s would be removed as a probe leftover", probeLockName)
 	}
 }
