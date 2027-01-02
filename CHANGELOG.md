@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Two agents on one XFS made each other's node not ready. The preflight probe uses one project ID and one 1 MiB limit for the whole file system (`ProbeProject`), so two probes that ran together spoiled each other: one failed with `probe create file: no space left on device` (the other's data counted against the limit), the other with `writing 2 MiB under a 1 MiB limit gave <nil>` (the first had set the limit back to 0). The agent then took the `ready` label off, and a move was not accepted. Found on 2026-12-31 in the full end-to-end run on 0.2.4 (three cases failed right after the upgrade; the test agents probe every 5 s beside the installed ones; the `preflight failed` lines are in the logs of all three agents). The same happens with two installations on one node. The probe now holds an exclusive `flock` on `.xfsprovisioner-probe.lock` in the expected mount point (or the base path when that is not set) and waits up to 30 s for it; the kernel drops the lock when an agent dies. Agents that see no common folder on the file system are not covered. Checked: a unit test runs eight probes at once and sees at most one inside; another sees the wait end with an error. Not run: the end-to-end run with this change, and two real probes on one XFS (the file system tests run in the job `loop-xfs`).
+
 ## 0.2.4 - 2026-12-30
 
 ### Fixed

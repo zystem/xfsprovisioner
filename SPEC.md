@@ -493,7 +493,7 @@ All must pass, checked every 30 s (flag):
 2. The mount has project quota enforcement (`prjquota` or `pquota`; `noquota` and
    `pqnoenforce` fail).
 3. A probe: a temporary directory with a 1 MiB limit refuses a 2 MiB write with
-   `ENOSPC`, then is removed. The probe project ID is reserved.
+   `ENOSPC`, then is removed. The probe project ID is reserved, and it is one for the file system, so the probe runs under an exclusive `flock` of `.xfsprovisioner-probe.lock` in the expected mount point (the base path when none is set); it waits up to 30 s for the probe of another agent.
 4. Free space is at least `minFreePercent` (default 10%).
 5. `Q_XGETQUOTA` and `Q_XSETQLIM` do not return `EPERM`/`ENOSYS`.
 
